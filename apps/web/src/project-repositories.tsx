@@ -37,7 +37,7 @@ export function ProjectRepositorySettings({ productId, writable }: { productId: 
   </section>;
 }
 
-export function RepositoryDevicePaths({ nodeId, productId }: { nodeId: string; productId: string }) {
+export function RepositoryDevicePaths({ nodeId, productId, productName }: { nodeId: string; productId: string; productName: string }) {
   const { t } = useI18n();
   const client = useQueryClient();
   const repositories = useQuery({ queryKey: ["project-repositories", productId], queryFn: () => api.projectRepositories(productId) });
@@ -46,10 +46,14 @@ export function RepositoryDevicePaths({ nodeId, productId }: { nodeId: string; p
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const mutation = useMutation({
     mutationFn: ({ id, path }: { id: string; path: string }) => api.saveRepositoryPath(nodeId, productId, id, path.trim()),
-    onSuccess: rows => client.setQueryData(queryKey, rows),
+    onSuccess: async rows => {
+      client.setQueryData(queryKey, rows);
+      await client.invalidateQueries({ queryKey: ["nodes"] });
+    },
   });
   if (!repositories.data?.length) return null;
   return <div className="settings-product-section">
+    <strong>{t("projectRepositoryDevicePaths")} · {productName}</strong>
     {repositories.data.map(repository => {
       const saved = paths.data?.find(row => row.id === repository.id)?.repoPath ?? "";
       const value = drafts[repository.id] ?? saved;

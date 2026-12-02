@@ -44,19 +44,8 @@ struct DispatchRepositoryWorkspace {
         for repository in repositories {
             guard let path = repository.repoPath else { continue }
             guard Paths.isAbsolute(path) else { throw LaunchError("仓库路径必须是绝对路径。") }
-            let canonical = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
-            let top = await run("git", ["-C", canonical, "rev-parse", "--show-toplevel"])
-            let remote = await run("git", ["-C", canonical, "remote", "get-url", "origin"])
-            let normalized = remote.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(of: #"^git@([^:]+):"#, with: "https://$1/", options: .regularExpression)
-                .replacingOccurrences(of: #"^ssh://git@"#, with: "https://", options: .regularExpression)
-                .replacingOccurrences(of: #"/$"#, with: "", options: .regularExpression)
-                .replacingOccurrences(of: #"\.git$"#, with: "", options: [.regularExpression, .caseInsensitive])
-            let canonicalRemote = normalized.lowercased().hasPrefix("https://github.com/") ? normalized.lowercased() : normalized
-            guard top.code == 0, top.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == canonical,
-                  remote.code == 0, canonicalRemote == repository.repository, verified.insert(canonical).inserted else {
-                throw LaunchError("派单检出与登记的仓库不匹配。")
-            }
+            let canonical = try await RegisteredCheckout.verify(path: path, repository: repository.repository, run: run)
+            guard verified.insert(canonical).inserted else { throw LaunchError("派单检出目录重复。") }
             let tree = try CodexWorkspace.worktreePath(repoPath: canonical, dispatchId: job.dispatchId, repositoryId: repository.id)
             workspaceRoots += [canonical, tree]
             worktrees[repository.id] = tree
@@ -68,5 +57,25 @@ struct DispatchRepositoryWorkspace {
         let worktreeJSON = String(decoding: try encoder.encode(worktrees), as: UTF8.self)
         return Self(cwd: cwd, workspaceRoots: workspaceRoots, additionalCheckouts: checkouts,
             prompt: "\(candidateJSON)；worktree 映射 \(worktreeJSON)")
+    }
+}
+
+
+public enum RegisteredCheckout {
+    public static func verify(path: String, repository: String, run: CommandRunner) async throws -> String {
+        let canonical = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
+        let top = await run("git", ["-C", canonical, "rev-parse", "--show-toplevel"])
+        let remote = await run("git", ["-C", canonical, "remote", "get-url", "origin"])
+        let normalized = remote.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"^git@([^:]+):"#, with: "https://$1/", options: .regularExpression)
+            .replacingOccurrences(of: #"^ssh://git@"#, with: "https://", options: .regularExpression)
+            .replacingOccurrences(of: #"/$"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\.git$"#, with: "", options: [.regularExpression, .caseInsensitive])
+        let canonicalRemote = normalized.lowercased().hasPrefix("https://github.com/") ? normalized.lowercased() : normalized
+        guard top.code == 0, top.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == canonical,
+              remote.code == 0, canonicalRemote == repository else {
+            throw LaunchError("派单检出与登记的仓库不匹配。")
+        }
+        return canonical
     }
 }

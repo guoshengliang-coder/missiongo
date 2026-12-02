@@ -596,7 +596,7 @@ private struct MachineNameRow: View {
                     .focused($nameFocused)
                     .onSubmit { save(draft) }
                     .onChange(of: draft) { _ in model.clearNicknameError() }
-                    .disabled(model.savingNickname)
+                    .disabled(model.savingNickname || !model.savingProductIds.isEmpty)
                 Text("留空则使用设备名。派单会话将使用保存后的名称。")
                     .font(.caption).foregroundStyle(.secondary)
                 if let error = model.nicknameError { WrappingCaption(text: error, color: .red) }
@@ -608,7 +608,7 @@ private struct MachineNameRow: View {
                     Button("取消") { editing = false }.keyboardShortcut(.cancelAction)
                     Button("保存") { save(draft) }.buttonStyle(.borderedProminent)
                 }
-                .disabled(model.savingNickname)
+                .disabled(model.savingNickname || !model.savingProductIds.isEmpty)
             }
             .padding(24)
             .frame(width: 400)

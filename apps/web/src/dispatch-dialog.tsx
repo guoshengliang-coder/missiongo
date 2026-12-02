@@ -390,17 +390,31 @@ export function DispatchDialog({
           ))}
         </Select>
       </label>
-      {repositoryCatalog.length > 0 && <details>
-        <summary>{t("dispatchRepositoryLimit")}</summary>
-        {repositoryCatalog.map(repository => <label key={repository.id}>
-          <input type="checkbox" checked={repositoryIds.includes(repository.id)} onChange={event => {
-            setRepositoryIds(ids => event.target.checked ? [...ids, repository.id] : ids.filter(id => id !== repository.id));
-          }} /> {repository.name}
-        </label>)}
-      </details>}
-      {repositoryCatalog.length > 0 && selectedNode && (selectedAgent?.repositoryScopeProtocol === 1 && missing.length < dispatchRepositoryIds.length
-        ? missing.length > 0 && <p role="status">{t("dispatchRepositoryMissing", { names: missing.map(repository => repository.name).join(", ") })}</p>
-        : <p role="status">{t("dispatchRepositoryLegacy")}</p>)}
+      {scopedProduct && <fieldset className="dispatch-repositories">
+        <legend>{t("projectRepositories")}</legend>
+        {repositoryQuery.isPending && <p role="status">{t("dispatchRepositoriesLoading")}</p>}
+        {repositoryQuery.isError && <div className="inline-error" role="alert">
+          {t("dispatchRepositoriesError", { error: localizedErrorText(repositoryQuery.error, t) })}{" "}
+          <button type="button" onClick={() => void repositoryQuery.refetch()}>{t("retry")}</button>
+        </div>}
+        {repositoryQuery.isSuccess && repositoryCatalog.length === 0 && <p>{t("dispatchRepositoriesEmpty")}</p>}
+        {repositoryCatalog.length > 0 && <>
+          <p>{t("dispatchRepositoriesDefault")}</p>
+          {repositoryCatalog.map(repository => <label key={repository.id}>
+            <input type="checkbox" checked={repositoryIds.includes(repository.id)} onChange={event => {
+              setRepositoryIds(ids => event.target.checked ? [...ids, repository.id] : ids.filter(id => id !== repository.id));
+            }} /> {repository.name}
+            {selectedNode && <small> · {t(selectedNode.mappedRepositoryIds?.includes(repository.id)
+              ? "dispatchRepositoryBound" : "repoNotMapped")}</small>}
+          </label>)}
+          {selectedNode && selectedAgent?.repositoryScopeProtocol !== 1 && <p role="status">{t("dispatchRepositoryUpgrade")}</p>}
+          {selectedNode && selectedAgent?.repositoryScopeProtocol === 1 && missing.length > 0 && <p role="status">
+            {t("dispatchRepositoryMissing", { names: missing.map(repository => repository.name).join(", ") })}
+            {!repositoryIds.length && missing.length === dispatchRepositoryIds.length && selectedNode.repos.some(repo => repo.productId === scopedProduct)
+              && <> {t("dispatchRepositoryLegacy")}</>}
+          </p>}
+        </>}
+      </fieldset>}
       {nodesQuery.isLoading && <p className="section-empty"><LoaderCircle className="spin" size={14} /></p>}
       {/* A failed request is not an empty machine room: saying "no devices"
           here sent people to install a client the server simply failed to

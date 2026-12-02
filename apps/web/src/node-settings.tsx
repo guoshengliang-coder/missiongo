@@ -485,7 +485,7 @@ function NodeCard({
               </div>
             </label>
           ))}
-          {rows.map(({ product }) => <RepositoryDevicePaths key={product.id} nodeId={node.id} productId={product.id} />)}
+          {rows.map(({ product }) => <RepositoryDevicePaths key={product.id} nodeId={node.id} productId={product.id} productName={product.name} />)}
           <div className="form-footer"><button type="button" className="secondary-button" disabled={reposMutation.isPending || Boolean(node.revokedAt)} onClick={() => { setDrafts({}); setManual({}); reposMutation.reset(); }}>{t("cancel")}</button>
           <button
             type="button"

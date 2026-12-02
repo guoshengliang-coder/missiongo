@@ -205,6 +205,25 @@ final class ClaudeCodeStatusTests: XCTestCase {
 }
 
 final class RepoFolderCheckTests: XCTestCase {
+    func testRegisteredCheckoutRequiresTheGitRootAndMatchingRemote() async throws {
+        let path = URL(fileURLWithPath: NSTemporaryDirectory()).resolvingSymlinksInPath().path
+        let repository = "https://github.com/example/fixture"
+        let run: CommandRunner = { _, args in
+            let output = args.contains("--show-toplevel") ? path : "git@github.com:Example/Fixture.git"
+            return CommandResult(code: 0, stdout: output, stderr: "")
+        }
+        let resolved = try await RegisteredCheckout.verify(path: path, repository: repository, run: run)
+        XCTAssertEqual(resolved, path)
+        for (candidate, remote) in [(path + "/child", repository), (path, "https://github.com/example/other")] {
+            do {
+                _ = try await RegisteredCheckout.verify(path: candidate, repository: remote, run: run)
+                XCTFail("Accepted a checkout outside the registered repository")
+            } catch {
+                XCTAssertTrue(error is LaunchError)
+            }
+        }
+    }
+
     func testTrustedRepositoryIsAccepted() throws {
         let fixture = try makeTrustedRepo(trusted: true)
         let verdict = RepoFolderCheck.evaluate(

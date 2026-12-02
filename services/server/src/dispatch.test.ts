@@ -5337,6 +5337,38 @@ it("resolves the original dispatch route after a real node registers its session
 });
 
 describe("project repository dispatch and delivery", () => {
+  it("lets a node bind and clear registered checkouts without changing another node", async () => {
+    const { app, cookie } = await signedInApp();
+    const { productId } = await readyItem(app, cookie, "Performance", "PER");
+    const { ProjectRepositories } = await import("./project-repositories.js");
+    const catalog = new ProjectRepositories(app.missionGoStore);
+    const first = catalog.save(productId, { name: "Frontend", repository: "https://github.com/example/frontend", responsibility: "" });
+    const second = catalog.save(productId, { name: "Backend", repository: "https://github.com/example/backend", responsibility: "" });
+    const node = await registeredNode(app);
+    const other = await registeredNode(app, "Other Mac");
+    const save = (id: string, payload: object) => app.inject({
+      method: "PUT", url: `/api/v1/node/products/${productId}/repository-paths/${id}`,
+      headers: { authorization: `Bearer ${node.token}` }, payload,
+    });
+    expect((await save(first.id, { repoPath: "relative" })).statusCode).toBe(400);
+    expect((await save("unregistered", { repoPath: "/fixture/frontend" })).statusCode).toBe(404);
+    expect((await save(first.id, { repoPath: "/fixture/frontend" })).statusCode).toBe(200);
+    expect((await save(second.id, { repoPath: "/fixture/backend" })).statusCode).toBe(200);
+    const cleared = await save(first.id, {});
+    expect(cleared.statusCode).toBe(200);
+    expect(cleared.json().products.find((entry: { id: string }) => entry.id === productId).repositories)
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: first.id, repoPath: null }),
+        expect.objectContaining({ id: second.id, repoPath: "/fixture/backend" }),
+      ]));
+    const otherProfile = await app.inject({ method: "GET", url: "/api/v1/node/me",
+      headers: { authorization: `Bearer ${other.token}` } });
+    expect(otherProfile.statusCode).toBe(200);
+    expect(otherProfile.json().products.find((entry: { id: string }) => entry.id === productId).repositories)
+      .toEqual(expect.arrayContaining([expect.objectContaining({ id: second.id, repoPath: null })]));
+    await app.close();
+  });
+
   it.each([false, true])("records each approved repository before verification (back no release: %s)", async noRelease => {
     const { app, cookie } = await signedInApp();
     const { itemKey, productId } = await readyItem(app, cookie, "Performance", "PER");

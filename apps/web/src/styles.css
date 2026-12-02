@@ -2321,6 +2321,12 @@ input::placeholder, textarea::placeholder { color: var(--muted-soft); }
 }
 
 .dispatch-form { display: flex; flex-direction: column; gap: 14px; }
+.dispatch-repositories { min-width: 0; margin: 0; padding: 8px 12px 10px; border: 1px solid var(--line); border-radius: var(--radius-md); }
+.dispatch-repositories legend { padding: 0 4px; font-weight: 700; }
+.dispatch-repositories p { margin: 4px 0; color: var(--muted); font-size: var(--text-sm); }
+.dispatch-repositories label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-block: 4px; overflow-wrap: anywhere; }
+.dispatch-repositories small { color: var(--muted); }
+
 .dispatch-items { padding: 11px 13px; background: var(--surface-inset); border: 1px solid var(--line); border-radius: var(--radius-md); }
 .dispatch-items .eyebrow { margin: 0 0 8px; }
 .dispatch-items ul { max-height: 168px; display: flex; flex-direction: column; gap: 5px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
