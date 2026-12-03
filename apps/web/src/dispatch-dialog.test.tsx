@@ -90,16 +90,16 @@ describe("DispatchDialog machine list (AND-224)", () => {
     expect(html).toContain("还没有接入任何设备");
   });
 
-  it("shows how to register repositories when the project catalog is empty", () => {
-    expect(renderWithNodes([], undefined, [])).toContain("尚未登记仓库");
+  it("keeps repository options out of the way when the project catalog is empty", () => {
+    expect(renderWithNodes([], undefined, [])).not.toContain("限定本次派单的仓库");
   });
 
-  it("shows the registered repositories and automatic option without a collapsed section", () => {
+  it("puts optional repository limits in a closed disclosure", () => {
     const html = renderWithNodes([], undefined, [{ id: "front", name: "Frontend" }, { id: "back", name: "Backend" }]);
-    expect(html).toContain("全部留空时由 Agent 定位代码");
+    expect(html).toContain("全部留空时，Agent 按需查看");
     expect(html).toContain("Frontend");
     expect(html).toContain("Backend");
-    expect(html).not.toContain("<details");
+    expect(html).toContain('<details class="dispatch-repositories">');
   });
 
   it("renders a machine option once the list loads", () => {
