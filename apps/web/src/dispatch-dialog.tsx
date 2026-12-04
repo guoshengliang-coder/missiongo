@@ -1,3 +1,4 @@
+import { settingsUrl } from "./settings-state";
 import { HelpHint } from "./help-hint";
 import { modeChoices, modeProblem, modeReasonKey } from "./agent-mode-options";
 import { Select } from "./select";
@@ -112,6 +113,7 @@ export function DispatchDialog({
   const nodesQuery = useQuery({
     queryKey: ["nodes"],
     queryFn: api.listNodes,
+    refetchOnWindowFocus: "always",
     // The dialog can wait out a machine that is momentarily not ready: readiness
     // travels with the heartbeat, and 30 seconds matches the rest of the console
     // (AND-151).
@@ -390,17 +392,19 @@ export function DispatchDialog({
           ))}
         </Select>
       </label>
-      {repositoryCatalog.length > 0 && <details>
-        <summary>{t("dispatchRepositoryLimit")}</summary>
-        {repositoryCatalog.map(repository => <label key={repository.id}>
-          <input type="checkbox" checked={repositoryIds.includes(repository.id)} onChange={event => {
-            setRepositoryIds(ids => event.target.checked ? [...ids, repository.id] : ids.filter(id => id !== repository.id));
-          }} /> {repository.name}
-        </label>)}
-      </details>}
-      {repositoryCatalog.length > 0 && selectedNode && (selectedAgent?.repositoryScopeProtocol === 1 && missing.length < dispatchRepositoryIds.length
-        ? missing.length > 0 && <p role="status">{t("dispatchRepositoryMissing", { names: missing.map(repository => repository.name).join(", ") })}</p>
-        : <p role="status">{t("dispatchRepositoryLegacy")}</p>)}
+      {scopedProduct && repositoryQuery.isError && <div className="inline-error" role="alert">
+        {t("dispatchRepositoriesError", { error: localizedErrorText(repositoryQuery.error, t) })}{" "}
+        <button type="button" onClick={() => void repositoryQuery.refetch()}>{t("retry")}</button>
+      </div>}
+      {repositoryCatalog.length > 1 && selectedNode && selectedAgent && selectedAgent.repositoryScopeProtocol !== 1 &&
+        <p className="dispatch-blocked" role="status">{t("dispatchRepositoryUpgrade")}</p>}
+      {selectedNode && selectedAgent?.repositoryScopeProtocol === 1 && missing.length > 0 &&
+        <p className="dispatch-blocked" role="status">
+          {t("dispatchRepositoryMissing", { names: missing.map(repository => repository.name).join(", ") })}
+          {!repositoryIds.length && missing.length === dispatchRepositoryIds.length && selectedNode.repos.some(repo => repo.productId === scopedProduct)
+            && <> {t("dispatchRepositoryLegacy")}</>}
+          {" "}<a href={settingsUrl({ section: "devices", nodeId: selectedNode.id })} target="_blank" rel="noopener">{t("dispatchRepositoryManage")}</a>
+        </p>}
       {nodesQuery.isLoading && <p className="section-empty"><LoaderCircle className="spin" size={14} /></p>}
       {/* A failed request is not an empty machine room: saying "no devices"
           here sent people to install a client the server simply failed to
@@ -506,6 +510,25 @@ export function DispatchDialog({
           onChange={event => setSaveDefaultsFor(event.target.checked ? defaultsKey : null)} />
         <span>{t("dispatchSetDefaults")}</span>
       </label><HelpHint title={t("dispatchSetDefaults")}><p>{t("dispatchDefaultHelp")}</p></HelpHint></div>}
+      {repositoryCatalog.length > 0 && <details className="dispatch-repositories">
+        <summary>{repositoryIds.length ? t("dispatchRepositoryAdvancedSelection", { count: repositoryIds.length })
+          : t("dispatchRepositoryAdvanced")}</summary>
+        <fieldset>
+          <legend>{t("dispatchRepositoryLimit")}</legend>
+          <p>{t("dispatchRepositoriesDefault")}</p>
+          {repositoryCatalog.map(repository => {
+            const checked = repositoryIds.includes(repository.id);
+            const mapped = selectedNode?.mappedRepositoryIds?.includes(repository.id);
+            return <label key={repository.id}>
+              <input type="checkbox" checked={checked}
+                disabled={mutation.isPending || !checked && (!mapped || selectedAgent?.repositoryScopeProtocol !== 1)}
+                onChange={event => setRepositoryIds(ids => event.target.checked
+                  ? [...ids, repository.id] : ids.filter(id => id !== repository.id))} />
+              <span>{repository.name}{!mapped && <small> · {t("repoNotMapped")}</small>}</span>
+            </label>;
+          })}
+        </fieldset>
+      </details>}
       <div className="form-footer">
         <button type="button" className="secondary-button" disabled={mutation.isPending} onClick={onClose}>{t(handoff ? "agentHandoffBack" : "cancel")}</button>
         <button type="submit" className="primary-button" disabled={Boolean(modeIssue) || modelUnavailable || catalogUnavailable || blocked || !defaultsApplied || mutation.isPending}>

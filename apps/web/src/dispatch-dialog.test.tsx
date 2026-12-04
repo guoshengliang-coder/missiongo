@@ -35,9 +35,10 @@ const item = {
   status: "ready",
 } as WorkItem;
 
-function renderWithNodes(nodes: DispatchNode[], eligibility?:RedispatchEligibility): string {
+function renderWithNodes(nodes: DispatchNode[], eligibility?:RedispatchEligibility, repositories?: { id: string; name: string }[]): string {
   const queryClient = new QueryClient();
   queryClient.setQueryData(["nodes"], { nodes });
+  if (repositories) queryClient.setQueryData(["project-repositories", product.id], repositories);
   queryClient.setQueryData(["dispatch-defaults"], { agents: {} });
   if (eligibility) queryClient.setQueryData(["dispatches","active","eligibility",item.key],eligibility);
   return renderToStaticMarkup(
@@ -87,6 +88,18 @@ describe("DispatchDialog machine list (AND-224)", () => {
   it("still says no devices when the list loaded empty", () => {
     const html = renderWithNodes([]);
     expect(html).toContain("还没有接入任何设备");
+  });
+
+  it("keeps repository options out of the way when the project catalog is empty", () => {
+    expect(renderWithNodes([], undefined, [])).not.toContain("限定本次派单的仓库");
+  });
+
+  it("puts optional repository limits in a closed disclosure", () => {
+    const html = renderWithNodes([], undefined, [{ id: "front", name: "Frontend" }, { id: "back", name: "Backend" }]);
+    expect(html).toContain("全部留空时，Agent 按需查看");
+    expect(html).toContain("Frontend");
+    expect(html).toContain("Backend");
+    expect(html).toContain('<details class="dispatch-repositories">');
   });
 
   it("renders a machine option once the list loads", () => {

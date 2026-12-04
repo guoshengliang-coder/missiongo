@@ -161,6 +161,7 @@ final class AppModel: ObservableObject {
     private let candidateSnapshot = MappedRepositorySnapshot()
     private let defaults = UserDefaults.standard
     private let bundleServerUrl = Bundle.main.object(forInfoDictionaryKey: "MissionGoServerURL") as? String
+    private var repositoryProfileRevision = 0
     private var environment: ShellEnvironment?
     private var clientEnvironments: [LocalAgent: ShellEnvironment] = [:]
     private let sessionAdapters: [LocalAgent: RefreshingAgentAdapter.SessionCache] = [.claudeCode: .init(), .codex: .init()]
@@ -1407,17 +1408,19 @@ final class AppModel: ObservableObject {
         #if DEBUG
         guard !isPreview else { return }
         #endif
-        guard let credential else { return }
+        guard let credential, savingProductIds.isEmpty, !savingNickname else { return }
+        repositoryProfileRevision += 1
+        let revision = repositoryProfileRevision
         Task {
             do {
                 let profile = try await APIClient(serverUrl: credential.serverUrl, token: credential.token).me()
-                guard self.credential == credential else { return }
+                guard self.credential == credential, repositoryProfileRevision == revision else { return }
                 self.profile = profile
                 self.repos = profile.repos
                 self.latestProducts = profile.products
                 self.profileError = nil
             } catch {
-                guard self.credential == credential, !isRevoked(error) else { return }
+                guard self.credential == credential, repositoryProfileRevision == revision, !isRevoked(error) else { return }
                 profileError = error.localizedDescription
             }
         }
@@ -1458,7 +1461,7 @@ final class AppModel: ObservableObject {
     /// the server has it, so the field can close; on `false` the reason is in
     /// `nicknameError`, next to the field.
     func saveNickname(_ input: String) async -> Bool {
-        guard let credential, !savingNickname else { return false }
+        guard let credential, !savingNickname, savingProductIds.isEmpty else { return false }
         let nickname: String?
         switch NodeNickname.validate(input) {
         case let .success(value):
@@ -1472,6 +1475,7 @@ final class AppModel: ObservableObject {
             nicknameError = nil
             return true
         }
+        repositoryProfileRevision += 1
         savingNickname = true
         nicknameError = nil
         defer { savingNickname = false }
@@ -1494,6 +1498,56 @@ final class AppModel: ObservableObject {
     }
 
     // MARK: Repositories
+
+    func registeredRepositories(for product: NodeProfile.Product) -> [DispatchRepository] {
+        profile?.products.first(where: { $0.id == product.id })?.repositories ?? []
+    }
+
+    func saveCheckout(for product: NodeProfile.Product, repository: DispatchRepository, remove: Bool = false) {
+        guard let credential, savingProductIds.isEmpty, !savingNickname else { return }
+        let selectedPath: String?
+        if remove {
+            selectedPath = nil
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.message = "选择 \(repository.name) 的 Git 根目录"
+            if let path = repository.repoPath { panel.directoryURL = URL(fileURLWithPath: path, isDirectory: true) }
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            selectedPath = url.path
+        }
+        repositoryProfileRevision += 1
+        savingProductIds.insert(product.id)
+        repoNotices[product.id] = nil
+        Task {
+            defer { savingProductIds.remove(product.id) }
+            do {
+                var path: String?
+                if let selectedPath {
+                    let verdict = RepoFolderCheck.evaluate(path: selectedPath, claudeJson: nil, checkClaudeTrust: false)
+                    if case let .rejected(reason) = verdict { throw LaunchError(reason) }
+                    let checkoutEnvironment: ShellEnvironment
+                    if let environment { checkoutEnvironment = environment }
+                    else { checkoutEnvironment = await Task.detached { ShellEnvironment.resolve() }.value }
+                    path = try await RegisteredCheckout.verify(path: selectedPath, repository: repository.repository,
+                        run: Commands.runner(environment: checkoutEnvironment))
+                }
+                guard self.credential == credential else { return }
+                let updated = try await APIClient(serverUrl: credential.serverUrl, token: credential.token)
+                    .saveRepositoryPath(productId: product.id, repositoryId: repository.id, path: path)
+                guard self.credential == credential else { return }
+                profile = updated
+                repos = updated.repos
+                latestProducts = updated.products
+            } catch {
+                guard self.credential == credential, !isRevoked(error) else { return }
+                repoNotices[product.id] = RepoNotice(kind: .error, text: error.localizedDescription)
+                if !remove { showAlert(title: "没有保存这个目录", message: error.localizedDescription) }
+            }
+        }
+    }
 
     func chooseFolder(for product: NodeProfile.Product) {
         // An accessory app's panel opens behind whatever app is in front unless
@@ -1537,7 +1591,8 @@ final class AppModel: ObservableObject {
     }
 
     private func save(_ assignments: [RepoAssignment], for product: NodeProfile.Product, notice: RepoNotice?) {
-        guard let credential else { return }
+        guard let credential, !savingNickname, savingProductIds.isEmpty else { return }
+        repositoryProfileRevision += 1
         savingProductIds.insert(product.id)
         repoNotices[product.id] = nil
         Task {

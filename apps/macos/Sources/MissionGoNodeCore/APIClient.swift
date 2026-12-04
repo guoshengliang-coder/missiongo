@@ -1091,6 +1091,14 @@ public struct NodeProfile: Codable, Equatable, Sendable {
         public let id: String
         public let keyPrefix: String
         public let name: String
+        public let repositories: [DispatchRepository]?
+
+        public init(id: String, keyPrefix: String, name: String, repositories: [DispatchRepository]? = nil) {
+            self.id = id
+            self.keyPrefix = keyPrefix
+            self.name = name
+            self.repositories = repositories
+        }
     }
 
     public let node: Node
@@ -1930,6 +1938,16 @@ public struct APIClient: Sendable {
         let response = try await send("PATCH", "/api/v1/node/me", body: Body(nickname: nickname), bearer: try nodeToken())
         try requireSuccess(response, operation: "保存昵称")
         return try decode(response, operation: "保存昵称")
+    }
+
+    public func saveRepositoryPath(productId: String, repositoryId: String, path: String?) async throws -> NodeProfile {
+        struct Body: Encodable { let repoPath: String? }
+        let response = try await send(
+            "PUT", "/api/v1/node/products/\(productId)/repository-paths/\(repositoryId)",
+            body: Body(repoPath: path), bearer: try nodeToken()
+        )
+        try requireSuccess(response, operation: "保存仓库映射")
+        return try decode(response, operation: "保存仓库映射")
     }
 
     public func replaceRepos(_ repos: [RepoAssignment]) async throws -> [RepoMapping] {

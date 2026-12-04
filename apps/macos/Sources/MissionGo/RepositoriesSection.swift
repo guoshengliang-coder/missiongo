@@ -4,14 +4,24 @@ import SwiftUI
 struct RepositoriesSection: View {
     @EnvironmentObject private var model: AppModel
 
-    /// Past this many products the list scrolls, so the menu never grows taller
-    /// than the screen.
+    /// Keep long product and repository lists within the window.
     private static let visibleRows = 5
     private static let rowHeight: CGFloat = 50
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionTitle(text: "仓库")
+            HStack {
+                SectionTitle(text: "仓库")
+                Spacer()
+                if model.profile != nil {
+                    Button("刷新") { model.refreshProfile() }
+                        .disabled(!model.savingProductIds.isEmpty || model.savingNickname)
+                }
+            }
+            if model.profile != nil, let error = model.profileError {
+                WrappingCaption(text: error, color: .red)
+            }
+            WrappingCaption(text: "在 Web 产品设置登记代码仓库，再分别选择本机的 Git 根目录。")
             if model.profile == nil {
                 if let error = model.profileError {
                     WrappingCaption(text: error, color: .red)
@@ -25,7 +35,7 @@ struct RepositoriesSection: View {
                 }
             } else if model.products.isEmpty {
                 WrappingCaption(text: "当前账号下还没有可以映射的产品。")
-            } else if model.products.count > RepositoriesSection.visibleRows {
+            } else if rowCount > Self.visibleRows {
                 ScrollView {
                     rows.padding(.trailing, 8)
                 }
@@ -33,6 +43,13 @@ struct RepositoriesSection: View {
             } else {
                 rows
             }
+        }
+        .onAppear { model.refreshProfile() }
+    }
+
+    private var rowCount: Int {
+        model.products.reduce(0) { count, product in
+            count + 1 + model.registeredRepositories(for: product).count
         }
     }
 
@@ -50,6 +67,37 @@ private struct RepoRow: View {
     let product: NodeProfile.Product
 
     var body: some View {
+        let repositories = model.registeredRepositories(for: product)
+        if repositories.isEmpty {
+            legacyRow
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("\(product.keyPrefix) · \(product.name)")
+                ForEach(repositories, id: \.id) { repository in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(repository.name).font(.caption)
+                            Text(repository.repoPath.map { PathDisplay.abbreviate($0) } ?? "未绑定")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                        Spacer()
+                        Button("选择文件夹…") { model.saveCheckout(for: product, repository: repository) }
+                        if repository.repoPath != nil {
+                            Button("清除") { model.saveCheckout(for: product, repository: repository, remove: true) }
+                        }
+                    }
+                    .disabled(!model.savingProductIds.isEmpty || model.savingNickname)
+                }
+                if model.savingProductIds.contains(product.id) { ProgressView().controlSize(.mini) }
+                if let notice = model.repoNotices[product.id] {
+                    WrappingCaption(text: notice.text, color: .red)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var legacyRow: some View {
         let path = model.repoPath(for: product.id)
         let saving = model.savingProductIds.contains(product.id)
         VStack(alignment: .leading, spacing: 3) {
@@ -61,7 +109,7 @@ private struct RepoRow: View {
                     ProgressView().controlSize(.mini)
                 }
                 chooser(currentPath: path)
-                    .disabled(saving)
+                    .disabled(!model.savingProductIds.isEmpty || model.savingNickname)
                 if path != nil {
                     Button {
                         model.clearFolder(for: product)
@@ -70,7 +118,7 @@ private struct RepoRow: View {
                     }
                     .buttonStyle(.borderless)
                     .help("清除这个产品的仓库映射")
-                    .disabled(saving)
+                    .disabled(!model.savingProductIds.isEmpty || model.savingNickname)
                 }
             }
             Text(path.map { PathDisplay.abbreviate($0) } ?? "未选择")

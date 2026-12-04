@@ -3803,18 +3803,40 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       .map((product) => ({ id: product.id, keyPrefix: product.keyPrefix, name: product.name }));
   };
 
+  const ownRepositoryProfile = (node: { nodeId: string; accountId: string }) => {
+    const catalog = new ProjectRepositories(store);
+    const products = nodeProducts(node.accountId).map(product => {
+      const paths = new Map(dispatchStore.repositoryPaths(node.accountId, node.nodeId, product.id)
+        .map(mapping => [mapping.id, mapping.repoPath]));
+      return { ...product, repositories: catalog.list(product.id).map(repository => ({
+        ...repository, repoPath: paths.get(repository.id) ?? null,
+      })) };
+    });
+    const profile = dispatchStore.describeSelf(node.nodeId, products);
+    return { ...profile, products };
+  };
+
+  app.put("/api/v1/node/products/:productId/repository-paths/:repositoryId", async request => {
+    const node = requireNode(request);
+    const { productId, repositoryId } = request.params as { productId: string; repositoryId: string };
+    requireNodeAccountPermission(node.accountId, productId);
+    dispatchStore.setRepositoryPath(node.accountId, node.nodeId, productId, repositoryId,
+      stringField(objectBody(request.body), "repoPath", false));
+    return ownRepositoryProfile(node);
+  });
+
   // What the client shows and edits about its own Mac. These take the node
   // credential rather than a console session: the client has no browser cookie,
   // and a machine may only ever see and change its own mapping.
   app.patch("/api/v1/node/me", async (request) => {
     const node = requireNode(request);
     dispatchStore.setOwnNickname(node.nodeId, nicknameField(objectBody(request.body)));
-    return dispatchStore.describeSelf(node.nodeId, nodeProducts(node.accountId));
+    return ownRepositoryProfile(node);
   });
 
   app.get("/api/v1/node/me", async (request) => {
     const node = requireNode(request);
-    return dispatchStore.describeSelf(node.nodeId, nodeProducts(node.accountId));
+    return ownRepositoryProfile(node);
   });
 
   // A Mac only holds its node credential. Return unread for its badges while
