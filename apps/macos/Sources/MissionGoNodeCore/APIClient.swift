@@ -890,24 +890,24 @@ public struct AgentSessionReport: Codable, Equatable, Sendable {
     /// reports the fresh, validated URL instead of leaving a dead link behind.
     public let sessionUrl: String?
     /// Clears a stale Remote Control URL when the resumed session uses local control.
-    public let clearSessionUrl: Bool?
+    public private(set) var clearSessionUrl: Bool?
     /// Last activity timestamp from the source conversation, not this mirror poll.
     public let activityAt: String?
     /// The model and effort actually in use as far as this machine knows;
     /// nil when it does not know (an effort left to the agent's own default).
-    public let mode: String?
+    public private(set) var mode: String?
     public let settingsSupport: [String]?
-    public let model: String?
-    public let effort: String?
+    public private(set) var model: String?
+    public private(set) var effort: String?
     /// Host of the custom endpoint the agent's requests are routed to (AND-161).
     /// A proxy serving the official model ids leaves `model` looking official, so
     /// the endpoint is what says where the answers really come from. nil when no
     /// custom endpoint is configured.
-    public let modelEndpoint: String?
+    public private(set) var modelEndpoint: String?
     /// The desired-settings revision now applied. With `settingsError` it is
     /// the revision whose application failed, so the server stops asking.
-    public let settingsRevision: Int?
-    public let settingsError: String?
+    public private(set) var settingsRevision: Int?
+    public private(set) var settingsError: String?
     public let approval: CodexApprovalSnapshot?
     public let approvalRetryId: String?
     public let approvalRetryStatus: String?
@@ -1006,17 +1006,15 @@ public struct AgentSessionReport: Codable, Equatable, Sendable {
     /// The same report carrying the session's settings. Kept apart so every
     /// branch that decides status and commands need not repeat them.
     public func reportingSettings(mode: String? = nil, model: String?, effort: String?, modelEndpoint: String? = nil, settingsRevision: Int?, settingsError: String?, clearSessionUrl: Bool? = nil) -> AgentSessionReport {
-        AgentSessionReport(
-            status: status, stopConfirmed: stopConfirmed, observedAt: observedAt, lastProgressAt: lastProgressAt, progressRevision: progressRevision, replyReadiness: replyReadiness, messages: messages, activities: activities, error: error, failure: failure,
-            commandId: commandId, commandStatus: commandStatus, commandError: commandError,
-            sourceArchived: sourceArchived, sourceArchiveError: sourceArchiveError, sourceRestored: sourceRestored,
-            sessionUrl: sessionUrl, clearSessionUrl: clearSessionUrl, activityAt: activityAt,
-            mode: mode ?? self.mode, settingsSupport: settingsSupport, model: model, effort: effort, modelEndpoint: modelEndpoint, settingsRevision: settingsRevision, settingsError: settingsError,
-            turnActive: turnActive, waitingForInput: waitingForInput, turnStartedAt: turnStartedAt,
-            lastOutputAt: lastOutputAt, thinkingStartedAt: thinkingStartedAt, thinkingTokens: thinkingTokens,
-            thinkingDurationSeconds: thinkingDurationSeconds,
-            approval: approval, approvalRetryId: approvalRetryId, approvalRetryStatus: approvalRetryStatus, approvalRetryError: approvalRetryError
-        )
+        var report = self
+        report.mode = mode ?? self.mode
+        report.model = model
+        report.effort = effort
+        report.modelEndpoint = modelEndpoint
+        report.settingsRevision = settingsRevision
+        report.settingsError = settingsError
+        report.clearSessionUrl = clearSessionUrl
+        return report
     }
 
     public func reportingApproval(_ approval: CodexApprovalSnapshot?, retryId: String? = nil,

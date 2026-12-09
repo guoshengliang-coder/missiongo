@@ -518,3 +518,45 @@ it("does not revive a plan when another mirror reuses its source ID for a later 
   expect(f.db.prepare("SELECT COUNT(*) AS n FROM agent_session_commands").get()).toEqual({n:0});
   expect(f.db.prepare("SELECT COUNT(*) AS n FROM implementation_plan_approvals").get()).toEqual({n:0});
 });
+
+it.each([
+  { text: "你继续进行", external: false, attached: false, expected: 201 },
+  { text: "批准", external: false, attached: false, expected: 201 },
+  { text: "增加另一项改动", external: false, attached: false, expected: 409 },
+  { text: "批准", external: false, attached: true, expected: 409 },
+  { text: "批准", external: true, attached: true, expected: 409 },
+])("rechecks fixed proposal after $text (external=$external, attached=$attached)", async ({ text, external, attached, expected }) => {
+  const f = await fixture(external);
+  const { ImplementationPlans } = await import("./implementation-plans.js");
+  const { PlanDocuments } = await import("./plan-documents.js");
+  const plans = new ImplementationPlans(f.store.database);
+  const identity = external ? "native:fixture:codex:native:thread" : "dispatch:dispatch";
+  const keys = plans.dispatchKeys("dispatch");
+  const summary = "Repair the reviewed issue";
+  const document = new PlanDocuments(f.store).prepare({
+    accountId: "owner", identity, keys, summary, markdown: summary + "\n\nCheck the reviewed behavior.", origin: "https://fixture.test", requestKey: "fixed-chat-plan",
+  });
+  plans.request("owner", identity, "fixed-chat-revision", { keys, plan: document.plan, validation: "", documentId: document.id });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  const occurredAt = new Date().toISOString();
+  if (attached) {
+    const commands = external ? "external_native_commands" : "agent_session_commands";
+    const attachments = external ? "external_session_attachments" : "agent_session_attachments";
+    for (const [id, body] of [["attachment-command", "批准"], ["later-command", "继续"]]) {
+      const columns = external ? "" : ",account_id,kind";
+      const account = external ? "" : ",'owner','message'";
+      f.db.prepare(`INSERT INTO ${commands}(id,session_id,text,status,created_at${columns})
+        VALUES (?,?,?,'delivered',?${account})`).run(id,f.id,body,occurredAt);
+    }
+    f.db.prepare(`INSERT INTO ${attachments}(id,session_id,account_id,command_id,filename,storage_filename,kind,content_type,size_bytes,sha256,created_at)
+      VALUES ('attached-input',?,'owner','attachment-command','changes.txt','test-changes.txt','document','text/plain',1,'test',?)`).run(f.id,occurredAt);
+  } else {
+    f.dispatch.recordSnapshot({ nodeId: "node", sessionId: f.id, status: "idle", messages: [
+      { sourceId: "later-message", role: "user", text, occurredAt },
+      { sourceId: "latest-message", role: "user", text: "继续", occurredAt },
+    ] });
+  }
+  const result = await f.approve("fixed-chat-revision");
+  expect(result.statusCode, result.body).toBe(expected);
+  expect(plans.canImplement("owner", identity)).toBe(expected === 201);
+});

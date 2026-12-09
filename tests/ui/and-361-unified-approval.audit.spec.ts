@@ -63,7 +63,7 @@ test("one permission area replaces generic approval, submits the native scope on
   await expect(page.locator(".agent-console-attention-banner")).toHaveCount(1);
   await expect(panel).toHaveClass(/agent-console-attention-banner/);
   await expect(panel.getByRole("button")).toHaveCount(5);
-  await expect(page.getByRole("button", { name: "批准", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "批准并继续", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "无需处理", exact: true })).toHaveCount(0);
   await expect(panel.locator(".primary-button")).toHaveCount(1);
   await expect(panel.locator(".secondary-button")).toHaveCount(4);
@@ -80,14 +80,14 @@ test("one permission area replaces generic approval, submits the native scope on
   current = undefined;
   await advanceSessionDetailPoll(page);
   await expect(panel).toHaveCount(0, { timeout: 10_000 });
-  await expect(page.getByRole("button", { name: "批准", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "批准并继续", exact: true })).toBeDisabled();
   await expect(page.getByText("方案内容暂不可用，请重新加载后再审阅。")).toBeVisible();
   planContentAvailable = true;
   await page.locator(".agent-console-attention-banner").getByRole("button", { name:"重试",exact:true }).click();
   await expect(page.locator("article[data-agent-message-id]").filter({ has: page.locator(".agent-plan-inline-approval") })).toHaveCount(0);
   await page.getByText("查看已登记方案",{exact:true}).click({timeout:10000});
   await expect(page.getByRole("region",{name:"方案记录"})).toContainText("权限与方案独立");
-  await expect(page.getByRole("button", { name: "批准", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "批准并继续", exact: true })).toBeEnabled();
 });
 
 test("failed permission delivery keeps the choices and lets the person retry", async ({ page }) => {
@@ -122,7 +122,7 @@ test("reconnecting permission retains the yellow area without stale choices or g
   const panel = page.locator(".agent-console-approval");
   await expect(panel).toContainText("正在重新连接");
   await expect(panel.getByRole("button")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "批准", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "批准并继续", exact: true })).toHaveCount(0);
   current = { ...permission, id: "fresh-permission", status: "pending" };
   await advanceSessionDetailPoll(page);
   await expect(panel.getByRole("button")).toHaveCount(5, { timeout: 10_000 });

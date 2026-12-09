@@ -23,25 +23,22 @@ for(const surface of ["console","panel"] as const) for(const width of [320,1440]
   if(surface==="console")await page.goto(`/?product=${fixture.productId}&console=agent&session=${id}`);
   else {await page.goto(`/?product=${fixture.productId}&item=${fixture.detailKey}`);await page.locator(".execution-history > summary").click();await page.locator(".execution-record > summary").filter({hasText:"派单 · Fixture"}).click();await page.locator(".agent-session-toggle").click();}
   const pending=page.getByRole("region",{name:"方案记录",exact:true});
-  await expect(pending).toContainText("正在关联会话消息");
+  await expect(pending).toContainText("方案摘要");
+  await expect(pending.getByRole("link",{name:"完整方案",exact:true})).toBeVisible();
+  await expect(pending.getByRole("button",{name:"批准并继续",exact:true})).toBeEnabled();
   await expect(page.locator(".agent-console-attention-banner.agent-plan-record")).toHaveCount(0);
-  await page.clock.fastForward(3000);await expect(pending).not.toContainText("方案待审阅");
-  await page.clock.fastForward(2200);await expect(pending).toContainText("尚未关联到当前已加载消息");
-  await expect(pending.getByRole("button",{name:"批准",exact:true})).toHaveCount(0);
-  expect((await pending.getByRole("link",{name:"查看已登记方案",exact:true}).boundingBox())!.height).toBeGreaterThanOrEqual(44);
-  // Polling must not reset the already elapsed grace period.
-  await advanceSessionDetailPoll(page);await expect(pending).toContainText("方案待审阅");
-  revision="v3";await advanceSessionDetailPoll(page);await expect(pending).toContainText("正在关联会话消息");
+  revision="v3";await advanceSessionDetailPoll(page);
+  await expect(pending.getByRole("button",{name:"批准并继续",exact:true})).toBeEnabled();
   synced=true;await advanceSessionDetailPoll(page);
   await expect(pending).toHaveCount(0);
   const message=page.locator('[data-agent-message-id="agent:native-plan"]');await expect(message).toContainText("方案摘要");
-  await expect(message.getByRole("button",{name:"批准",exact:true})).toBeVisible();
+  await expect(message.getByRole("button",{name:"批准并继续",exact:true})).toBeVisible();
   approved=true;await advanceSessionDetailPoll(page);await expect(message).toContainText("方案已批准");
   const reply=page.locator(surface==="console"?".agent-console-reply textarea":".agent-session-reply textarea");await reply.fill("保留草稿");
   const entry=page.getByRole("button",{name:"方案与审批",exact:true});await entry.click();
   const modal=page.getByRole("dialog",{name:"方案与审批",exact:true});await expect(modal).toBeVisible();
   await modal.getByText("历史记录",{exact:true}).click();
-  await expect(modal).toContainText("历史批准，不授予当前版本执行权限");await expect(modal.getByRole("button",{name:"批准",exact:true})).toHaveCount(0);
+  await expect(modal).toContainText("历史批准，不授予当前版本执行权限");await expect(modal.getByRole("button",{name:"批准并继续",exact:true})).toHaveCount(0);
   const old=modal.locator(".agent-plan-history-row").getByRole("button",{name:"查看版本原文",exact:true});await old.click();
   await expect(modal).toContainText("版本 1 的完整范围");
   for(const scale of ["small","medium","large"]){await page.evaluate(scale=>{document.documentElement.dataset.fontScale=scale;document.documentElement.dataset.consoleFontScale=scale;},scale);expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);}

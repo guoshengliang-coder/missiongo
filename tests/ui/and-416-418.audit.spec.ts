@@ -54,17 +54,17 @@ for (const kind of ["claude_code", "opencode", "claude-legacy"]) for (const surf
       await expect(card).toContainText("规则及保存位置原样保留");
       for (const scale of ["small", "medium", "large"]) {
         await page.evaluate(value => { document.documentElement.dataset.fontScale = value; document.documentElement.dataset.consoleFontScale = value; }, scale);
-        await expect(card.getByRole("button", { name: "批准", exact: true })).toBeEnabled();
-        const bounds = await card.getByRole("button", { name: "批准", exact: true }).boundingBox();
+        await expect(card.getByRole("button", { name: "批准并继续", exact: true })).toBeEnabled();
+        const bounds = await card.getByRole("button", { name: "批准并继续", exact: true }).boundingBox();
         if (width === 375) expect(bounds!.height).toBeGreaterThanOrEqual(44);
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       }
-      await card.getByRole("button", { name: "批准", exact: true }).click();
+      await card.getByRole("button", { name: "批准并继续", exact: true }).click();
       await expect(card.getByRole("alert")).toBeVisible();
-      await expect(card.getByRole("button", { name: "批准", exact: true })).toBeEnabled();
+      await expect(card.getByRole("button", { name: "批准并继续", exact: true })).toBeEnabled();
       await expect(reply).toHaveValue("保留我的草稿");
-      await card.getByRole("button", { name: "批准", exact: true }).dblclick();
-      await expect(card.getByRole("button", { name: "批准", exact: true })).toBeDisabled();
+      await card.getByRole("button", { name: "批准并继续", exact: true }).dblclick();
+      await expect(card.getByRole("button", { name: "批准并继续", exact: true })).toBeDisabled();
       expect(sent).toEqual([{ text: "授权请求 req1: 批准" }, { text: "授权请求 req1: 批准" }]);
       await expect(reply).toHaveValue("保留我的草稿");
       await expect(card.getByText("已选择，未发送", { exact: true })).toHaveCount(0);

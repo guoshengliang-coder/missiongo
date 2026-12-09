@@ -22,7 +22,7 @@ export interface PlanApprovalAssessment {
   readonly offer?: PlanApprovalOffer;
 }
 
-type Session = AgentSessionSnapshot & { readonly canReply: boolean; readonly approval?: AgentApproval; readonly attention: AgentSessionAttention; readonly canApprovePlan?: boolean };
+type Session = AgentSessionSnapshot & { readonly canReply: boolean; readonly approval?: AgentApproval; readonly attention: AgentSessionAttention; readonly canApprovePlan?: boolean; readonly planHasLaterAttachments?: boolean };
 type ListSession = AgentSessionListItem & {approval?: AgentApproval};
 interface ListAttentionContext {
   proposal?: ImplementationPlanState;
@@ -32,6 +32,11 @@ interface ListAttentionContext {
 const sourceApprovalPending = (request: AgentApproval | undefined) => Boolean(request && (request.kind === "manual"
   ? request.status === "pending" && !request.decision || ["unavailable", "reconnecting"].includes(request.status)
   : request.status === "denied" && (!request.retryId || request.retryStatus === "failed")));
+
+export const fixedPlanNeutralReplies = [
+  "批准", "同意", "继续", "继续进行", "你继续进行", "继续开工", "立即开工",
+  "那要如何继续推进", "那要如何继续推进？", "那要如何继续推进?",
+];
 
 /** Attention is a reminder, never authority to turn ordinary prose into a proposal. */
 export class PlanApprovalService {
@@ -79,7 +84,7 @@ export class PlanApprovalService {
     if (sourceApprovalPending(session.approval)) return session;
     const proposal = context ? context.proposal : this.registered(session);
     const input = session.command;
-    const newerInput = input?.kind === "message" && input.text !== "批准"
+    const newerInput = input?.kind === "message"
       && !["failed", "cancelled"].includes(input.status) && proposal?.requestedAt
       && Date.parse(input.createdAt) > Date.parse(proposal.requestedAt);
     // Metadata-only checks keep a native follow-up from reviving a saved offer
@@ -203,15 +208,20 @@ export class PlanApprovalService {
     if (prepared) {
       const source = prepared.nativeSourceId
         ? session.messages.findIndex(message => message.sourceId === prepared.nativeSourceId) : -1;
+      // A fixed document stays reviewable after standalone approval or continuation
+      // messages. Other input can change the scope and requires a fresh proposal.
+      const preservesReview = (text: string) => Boolean(prepared.documentId)
+        && fixedPlanNeutralReplies.includes(text);
       const changed = source >= 0
-        ? session.messages.slice(source + 1).some(message => message.role === "user")
+        ? session.messages.slice(source + 1).some(message => message.role === "user" && !preservesReview(message.text))
         : session.messages.some(message => message.role === "user" && prepared.requestedAt
-          && Date.parse(message.occurredAt ?? "") > Date.parse(prepared.requestedAt!));
+          && Date.parse(message.occurredAt ?? "") > Date.parse(prepared.requestedAt!) && !preservesReview(message.text));
       const input = session.command;
-      const newerInput = input?.kind === "message" && input.text !== "批准"
+      const newerInput = input?.kind === "message"
         && !["failed", "cancelled"].includes(input.status) && prepared.requestedAt
-        && Date.parse(input.createdAt) > Date.parse(prepared.requestedAt);
-      if (changed || newerInput || session.messages.some(message => message.sourceId === prepared.nativeSourceId
+        && Date.parse(input.createdAt) > Date.parse(prepared.requestedAt)
+        && (Boolean(input.attachments?.length) || input.text !== "批准" && !preservesReview(input.text));
+      if (changed || newerInput || session.planHasLaterAttachments || session.messages.some(message => message.sourceId === prepared.nativeSourceId
         && message.phase === "plan_declined")) return {status:{code:"not_approval"}};
     }
     if(session.canApprovePlan===false) return {status:{code:"reply_unavailable"}};

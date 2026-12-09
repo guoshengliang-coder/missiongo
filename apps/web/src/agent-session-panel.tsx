@@ -16,7 +16,7 @@ import { permissionReplyText } from "./permission-presentation";
 import { DeliveryCards, IntegrationDetails, invalidateSessionDeliveries } from "./merge-console";
 import { AgentOperationFeedback, useAgentOperationFeedback } from "./agent-operation-feedback";
 import { AgentHistoryLoader, useAgentHistory } from "./agent-history";
-import { UnlinkedPlanRecord, InlinePlanApproval, inlinePlanTranscript, currentPlan } from "./agent-plan-content";
+import { standalonePlanApprovalRevision, UnlinkedPlanRecord, InlinePlanApproval, inlinePlanTranscript, currentPlan } from "./agent-plan-content";
 import { AgentStopFeedback } from "./agent-stop-feedback.js";
 import { Fragment, useState, useContext, useEffect, useLayoutEffect, useRef, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -26,7 +26,7 @@ import { MarkdownText } from "./markdown-text";
 import { ChatAttachments } from "./chat-attachments";
 import { AgentArtifactMarkdown } from "./agent-artifact-viewer";
 import { api } from "./api";
-import { activityLabelKey, latestAgentSessionCommand, sessionReplyPresentation, formatAgentMessageTime, agentChatMessages, withOutgoingReply, outgoingReply, replySourceState, replyBlockedLabelKey, runWaitingLabelKey, sessionInlineError, sessionStatusDetail } from "./agent-session-view";
+import { approvalNeedsAction, activityLabelKey, latestAgentSessionCommand, sessionReplyPresentation, formatAgentMessageTime, agentChatMessages, withOutgoingReply, outgoingReply, replySourceState, replyBlockedLabelKey, runWaitingLabelKey, sessionInlineError, sessionStatusDetail } from "./agent-session-view";
 import { hasPendingPermissionQuestion } from "@missiongo/domain";
 import { AgentSessionQuestions } from "./agent-session-questions";
 import { useI18n } from "./i18n";
@@ -94,8 +94,10 @@ export function AgentSessionPanel({ sessionId, productId = "" }: { sessionId: st
   useEffect(() => {
     if (sendAttemptHasDraft(sendAttempt)) setReply(current => current || sendAttempt!.text);
   }, [sendAttempt?.requestKey]);
+  const typedApproval = useRef<{ sessionId: string; revision: string }>(undefined);
   const send = useMutation({
-    mutationFn: (input: { sessionId: string; text: string; files?: readonly File[]; occurredAt?: string; preserveDraft?: boolean; recovery?: "check" | "retry" }) => {
+    mutationFn: (input: { sessionId: string; text: string; files?: readonly File[]; occurredAt?: string; preserveDraft?: boolean; recovery?: "check" | "retry"; planApprovalRevision?: string | undefined }) => {
+      if (input.planApprovalRevision) return api.approveAgentSessionPlan(input.sessionId, input.planApprovalRevision);
       const previous = sender.get(input.sessionId);
       const files = input.files ?? (previous && sendAttemptHasDraft(previous) && !input.preserveDraft ? previous.files : []);
       return sender.send({ ...input, files, occurredAt: input.occurredAt ?? new Date().toISOString() });
@@ -106,7 +108,7 @@ export function AgentSessionPanel({ sessionId, productId = "" }: { sessionId: st
       if (!operation) return;
       feedback.finish(operation);
       void invalidateSessionDeliveries(queryClient,operation.sessionId);
-      if (currentSessionId.current === operation.sessionId && !_input.preserveDraft && !commandNotDelivered(_command)) setReply(current => current.trim() === _input.text.trim() ? "" : current);
+      if (currentSessionId.current === operation.sessionId && !_input.preserveDraft && (!("kind" in _command) || !commandNotDelivered(_command))) setReply(current => current.trim() === _input.text.trim() ? "" : current);
       await queryClient.invalidateQueries({ queryKey: ["agent-session", operation.sessionId] });
     },
   });
@@ -139,7 +141,7 @@ export function AgentSessionPanel({ sessionId, productId = "" }: { sessionId: st
     },
   });
   const questionPermission = Boolean(session.data && hasPendingPermissionQuestion(session.data.agentKind, history.messages.filter(message => !message.historical && !message.id.startsWith("history:"))));
-  const submittedCommand = sendAttempt?.command ?? (send.isSuccess && send.variables?.sessionId === sessionId ? send.data : undefined);
+  const submittedCommand = sendAttempt?.command ?? (send.isSuccess && send.variables?.sessionId === sessionId && "kind" in send.data ? send.data : undefined);
   const command = latestAgentSessionCommand(session.data?.command, submittedCommand);
   const replyPresentation = sendAttempt?.phase === "unconfirmed"
     ? { labelKey: "agentSendUnconfirmedShort" as const, iconStatus: "waiting" as const, visualStatus: "idle" as const }
@@ -162,10 +164,17 @@ export function AgentSessionPanel({ sessionId, productId = "" }: { sessionId: st
   const codexFailed = session.data?.agentKind === "codex" && session.data.status === "failed";
   const inlineError = session.data ? sessionInlineError(session.data.status, session.data.lastError) : undefined;
   const statusDetail = session.data ? sessionStatusDetail(session.data.status, session.data.lastError, activityText) : activityText;
+  const approval = session.data?.approval;
+  const approvalBlocked = questionPermission || Boolean(mergePreparation)
+    || approvalNeedsAction(approval) || Boolean(approval?.kind === "manual" && approval.status === "pending");
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const text = reply.trim();
-    if ((text || inheritedFiles.length) && !pending && !sendBusy) send.mutate({ sessionId, text });
+    if ((text || inheritedFiles.length) && !pending && !sendBusy) {
+      const planApprovalRevision = !approvalBlocked && !inheritedFiles.length && /^(批准|同意)$/u.test(text)
+        && typedApproval.current?.sessionId === sessionId ? typedApproval.current.revision : undefined;
+      send.mutate({ sessionId, text, planApprovalRevision });
+    }
   };
 
   const sourceState = replySourceState(command, history.messages, session.data?.attachmentMessages ?? [], history.hasMore);
@@ -330,7 +339,12 @@ export function AgentSessionPanel({ sessionId, productId = "" }: { sessionId: st
                       rows={1}
                       maximumHeight={240}
                       value={permissionReplyText((session.data.currentRequests ?? session.data.messages).flatMap(message => message.questions ?? []), reply)}
-                      onChange={(event) => setReply(permissionReplyText((session.data.currentRequests ?? session.data.messages).flatMap(message => message.questions ?? []), event.target.value, true))}
+                      onChange={(event) => {
+                        const text = permissionReplyText((session.data.currentRequests ?? session.data.messages).flatMap(message => message.questions ?? []), event.target.value, true);
+                        const revision = standalonePlanApprovalRevision(session.data, text, inheritedFiles.length, approvalBlocked);
+                        typedApproval.current = revision ? { sessionId, revision } : undefined;
+                        setReply(text);
+                      }}
                       placeholder={t("agentSessionReplyPlaceholder", {
                         agent: messageLabel("agent", session.data.agentKind, t),
                       })}

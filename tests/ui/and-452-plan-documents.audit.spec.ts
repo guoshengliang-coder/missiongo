@@ -34,7 +34,7 @@ for(const width of [320,1440]) for(const theme of ["light","dark"] as const) {
   for(const scale of ["small","medium","large"]){await popup.evaluate(scale=>document.documentElement.dataset.fontScale=scale,scale);expect(await popup.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(1);}
   await popup.screenshot({path:info.outputPath("document.png"),animations:"disabled"});await popup.close();
   await expect(reply).toHaveValue("保留我的修改建议");await article.getByRole("button",{name:"提出修改"}).click();await expect(reply).toBeFocused();expect(posts).toBe(0);
-  await article.getByRole("button",{name:"批准",exact:true}).click();expect(posts).toBe(1);
+  await article.getByRole("button",{name:"批准并继续",exact:true}).click();expect(posts).toBe(1);
   await page.screenshot({path:info.outputPath("summary.png"),animations:"disabled"});
  });
 }

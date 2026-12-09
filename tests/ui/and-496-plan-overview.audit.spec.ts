@@ -39,7 +39,7 @@ for(const surface of ["console","panel"] as const) for(const width of [320,1440]
   await expect(modal.locator('.agent-plan-group > h3')).toHaveText(["待审批方案","当前有效方案","最近补修"]);
   const approved=modal.locator('.agent-plan-version').filter({hasText:"原始结论"});
   await expect(approved).toContainText("只改站内，不改变外部通知。");await expect(approved).toContainText("不授权发布。");await expect(approved).toContainText("网页端批准");await expect(approved.locator('table')).toHaveCount(1);
-  await expect(modal.getByRole("button",{name:"批准",exact:true})).toHaveCount(0);
+  await expect(modal.getByRole("button",{name:"批准并继续",exact:true})).toHaveCount(0);
   await expect(modal.locator('.agent-plan-parent-reference')).toContainText("引用 v1");
   const parentEntry=modal.locator('.agent-plan-parent-reference').getByRole('button',{name:'查看原获批方案'});
   await parentEntry.click();await expect(modal).toContainText('父方案完整范围');

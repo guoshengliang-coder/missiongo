@@ -43,7 +43,7 @@ for (const width of [320, 1440]) for (const theme of ["light", "dark"] as const)
     const area = page.locator(".agent-console-messages");
     const body = area.locator('[data-agent-message-id="agent:answer"]');
     await expect(body).toHaveText(new RegExp("addDirectories"));
-    await expect(page.getByRole("button", { name: "批准", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "批准并继续", exact: true })).toHaveCount(0);
     await expect(page.locator(".agent-console-session .agent-console-attention")).not.toHaveText("待批准");
     await expect(page.locator(".agent-console-attention-banner summary")).not.toHaveText("待批准");
     await expect(page.locator("article[data-agent-message-id]").filter({ has: page.locator(".agent-plan-inline-approval") })).toHaveCount(0);
@@ -58,7 +58,7 @@ for (const width of [320, 1440]) for (const theme of ["light", "dark"] as const)
     await reply.fill("保留草稿");
     state = "missing";
     await advanceSessionDetailPoll(page);
-    const approve = page.getByRole("button", { name: "批准", exact: true });
+    const approve = page.getByRole("button", { name: "批准并继续", exact: true });
     await expect(approve).toBeDisabled();
     await expect(page.getByText("方案内容暂不可用，请重新加载后再审阅。")).toBeVisible();
     state = "formal";

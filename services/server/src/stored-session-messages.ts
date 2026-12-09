@@ -24,6 +24,7 @@ export class StoredSessionMessages {
   private select(sources: Source[], extra = "", args: Array<string | number> = [], limit = 51, orderOverride?: string): Key[] {
     if (sources.length>100) return this.selectMany(sources,extra,args,limit,orderOverride);
     const merged = sources.length > 1;
+    const includesText = extra.includes("message_text");
     const parts = sources.map((source, priority) => {
       const role = source.external ? "json_extract(m.payload_json,'$.role')" : "m.role";
       const phase = source.external ? "json_extract(m.payload_json,'$.phase')" : "m.phase";
@@ -34,6 +35,7 @@ export class StoredSessionMessages {
         AND ${earlier.external ? "json_extract(p.payload_json,'$.role')" : "p.role"}=${role}
         AND COALESCE(${earlier.external ? "json_extract(p.payload_json,'$.phase')" : "p.phase"},'')<>'execution')`).join(" AND ");
       return `SELECT m.id,m.session_id,m.source_id,${role} AS role,${phase} AS phase,${occurred} AS occurred_at,
+        ${includesText ? (source.external ? "json_extract(m.payload_json,'$.text')" : "m.text") + " AS message_text," : ""}
         m.position,${observed} AS observed_at,m.rowid AS ordinal,${priority} AS priority
         FROM ${source.external ? "external_native_messages" : "agent_session_messages"} m
         WHERE m.session_id=${sqlLiteral(source.id)} AND COALESCE(${phase},'')<>'execution' ${prior ? `AND ${prior}` : ""}`;
@@ -49,13 +51,14 @@ export class StoredSessionMessages {
    * compound SELECT per member (SQLite normally permits only 500). For these
    * large groups rank lightweight metadata in SQL; still fetch only page bodies. */
   private selectMany(sources:Source[],extra:string,args:Array<string|number>,limit:number,orderOverride?:string):Key[] {
+    const includesText = extra.includes("message_text");
     return this.db.prepare(`WITH members AS (
         SELECT json_extract(value,'$.id') AS id,json_extract(value,'$.external') AS external,CAST(key AS INTEGER) AS priority FROM json_each(?)
       ), entries AS (
-        SELECT m.id,m.session_id,m.source_id,m.role,m.phase,m.occurred_at,m.position,m.observed_at,m.rowid AS ordinal,s.priority
+        SELECT m.id,m.session_id,m.source_id,m.role,m.phase,m.occurred_at,m.position,m.observed_at,m.rowid AS ordinal,s.priority${includesText ? ",m.text AS message_text" : ""}
           FROM members s JOIN agent_session_messages m ON m.session_id=s.id WHERE s.external=0 AND COALESCE(m.phase,'')<>'execution'
         UNION ALL SELECT m.id,m.session_id,m.source_id,json_extract(m.payload_json,'$.role'),json_extract(m.payload_json,'$.phase'),
-          COALESCE(json_extract(m.payload_json,'$.occurredAt'),''),m.position,'',m.rowid,s.priority
+          COALESCE(json_extract(m.payload_json,'$.occurredAt'),''),m.position,'',m.rowid,s.priority${includesText ? ",json_extract(m.payload_json,'$.text')" : ""}
           FROM members s JOIN external_native_messages m ON m.session_id=s.id WHERE s.external=1 AND COALESCE(json_extract(m.payload_json,'$.phase'),'')<>'execution'
       ), ranked AS (
         SELECT *,ROW_NUMBER() OVER(PARTITION BY role,source_id ORDER BY priority) AS winner FROM entries
@@ -110,7 +113,7 @@ export class StoredSessionMessages {
 
   /** Small authoritative context for plan validity; never use the visible page
    * as evidence that an earlier user input or declined plan does not exist. */
-  context(id: string, members: readonly AgentSessionListItem[], nativeSourceId?: string): Message[] {
+  context(id: string, members: readonly AgentSessionListItem[], nativeSourceId?: string, neutralReplies?: readonly string[]): Message[] {
     const sources = this.sources(id,members), keys = new Map<string,Key>();
     const add = (rows: Key[]) => rows.forEach(row => keys.set(row.id,row));
     add(this.select(sources,"WHERE role<>'user'",[],1));
@@ -122,9 +125,32 @@ export class StoredSessionMessages {
     // Legacy source timestamps can disagree with position. The source-less
     // registered-plan check needs the maximum user timestamp, not just its tail.
     add(this.select(sources,"WHERE role='user'",[],1,"occurred_at DESC,priority DESC,position DESC,observed_at DESC,ordinal DESC"));
+    if (neutralReplies?.length) {
+      // A later acknowledgement must not hide an earlier scope-changing input.
+      const where = "WHERE role='user' AND message_text NOT IN (SELECT value FROM json_each(?))";
+      const args = [JSON.stringify(neutralReplies)];
+      add(this.select(sources,where,args,1));
+      add(this.select(sources,where,args,1,"occurred_at DESC,priority DESC,position DESC,observed_at DESC,ordinal DESC"));
+    }
     return this.bodies([...keys.values()].sort((a,b) => sources.length>1
       ? a.occurred_at.localeCompare(b.occurred_at)||a.priority-b.priority||a.position-b.position||a.observed_at.localeCompare(b.observed_at)||a.ordinal-b.ordinal
       : a.position-b.position||a.observed_at.localeCompare(b.observed_at)||a.ordinal-b.ordinal),sources);
+  }
+
+  hasAttachmentsAfter(members: readonly AgentSessionListItem[], requestedAt: string): boolean {
+    return Boolean(this.db.prepare(`WITH members AS (
+      SELECT json_extract(value,'$.id') AS id, json_extract(value,'$.external') AS external FROM json_each(?)
+    )
+    SELECT 1 FROM members m
+      JOIN agent_session_attachments a ON m.external=0 AND a.session_id=m.id
+      JOIN agent_session_commands c ON c.id=a.command_id
+      WHERE c.created_at>? AND c.status NOT IN ('failed','cancelled')
+    UNION ALL
+    SELECT 1 FROM members m
+      JOIN external_session_attachments a ON m.external=1 AND a.session_id=m.id
+      JOIN external_native_commands c ON c.id=a.command_id
+      WHERE c.created_at>? AND c.status NOT IN ('failed','cancelled')
+    LIMIT 1`).get(JSON.stringify(members.map(member => ({ id: member.id, external: member.source === "external" }))), requestedAt, requestedAt));
   }
 
   reports(id:string,members:readonly AgentSessionListItem[],before?:string): {

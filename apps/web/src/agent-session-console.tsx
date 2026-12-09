@@ -17,7 +17,7 @@ import { permissionReplyText } from "./permission-presentation";
 import { DeliveryCards, IntegrationDetails, MergeProgressBadge, useMergeProgress, invalidateSessionDeliveries } from "./merge-console";
 import { AgentOperationFeedback, useAgentOperationFeedback } from "./agent-operation-feedback";
 import { AgentHistoryLoader, useAgentHistory } from "./agent-history";
-import { UnlinkedPlanRecord, InlinePlanApproval, inlinePlanTranscript, currentPlan, planContinuationObserved } from "./agent-plan-content";
+import { standalonePlanApprovalRevision, UnlinkedPlanRecord, InlinePlanApproval, inlinePlanTranscript, currentPlan, planContinuationObserved } from "./agent-plan-content";
 import { AgentStopFeedback } from "./agent-stop-feedback.js";
 import { hasStoppableAgentTurn } from "@missiongo/domain";
 import { ChatAttachments } from "./chat-attachments";
@@ -538,15 +538,16 @@ export function AgentSessionConsole({
     dispatchId: selected.dispatchId, dispatchStatus: selected.dispatchStatus,
   } : undefined);
   const operationSessionId = selected?.agentSessionId ?? selected?.id ?? "";
+  const typedApproval = useRef<{ sessionId: string; revision: string }>(undefined);
   const planApprovalLocks = useRef(new Set<string>());
   const send = useMutation({
-    mutationFn: async (input: SendInput & { planApprovalRevision?: string }) => {
+    mutationFn: async (input: SendInput & { planApprovalRevision?: string | undefined }) => {
       if (input.planApprovalRevision) return api.approveAgentSessionPlan(input.sessionId, input.planApprovalRevision);
       return sender.send(input);
     },
     onSuccess: (created, input) => {
       if (!input.planApprovalRevision) void invalidateSessionDeliveries(queryClient,input.sessionId);
-      if (!input.planApprovalRevision && !input.preserveDraft && !("kind" in created && commandNotDelivered(created))) {
+      if (!input.preserveDraft && !("kind" in created && commandNotDelivered(created))) {
         setReplyFor(input.sessionId, current => current.trim() === input.text.trim() ? "" : current);
         setReplyFilesFor(input.sessionId, current => current.length === input.files.length && current.every((file, i) => file === input.files[i]) ? [] : current);
         setReplyFileErrorFor(input.sessionId, null);
@@ -857,7 +858,7 @@ export function AgentSessionConsole({
     if (planApprovalLocks.current.has(key)) return;
     planApprovalLocks.current.add(key);
     send.mutate({ sessionId: selected.agentSessionId, text: "批准", files: [],
-      occurredAt: new Date().toISOString(), planApprovalRevision: planApproval.revision });
+      occurredAt: new Date().toISOString(), planApprovalRevision: planApproval.revision, preserveDraft: true });
   };
   // A turn in progress reads as running for every agent that reports one —
   // Claude's own instrumentation, Codex mapping its active thread, OpenCode
@@ -980,7 +981,9 @@ export function AgentSessionConsole({
     const text = reply.trim();
     if (selected?.canReply && selected.agentSessionId && (text || replyFiles.length)
       && (!replyFiles.length || sessionQuery.data?.canAttach) && !pending && !sendingSelected && !cancellingSelected) {
-      send.mutate({ sessionId: selected.agentSessionId, text, files: replyFiles, occurredAt: new Date().toISOString() });
+      const planApprovalRevision = !showPermissionApproval && !mergePreparation && !replyFiles.length
+        && /^(批准|同意)$/u.test(text) && typedApproval.current?.sessionId === selected.agentSessionId ? typedApproval.current.revision : undefined;
+      send.mutate({ sessionId: selected.agentSessionId, text, files: replyFiles, occurredAt: new Date().toISOString(), planApprovalRevision });
     }
   };
   // One gate for the three ways files reach the draft: the + picker, a drop,
@@ -1787,7 +1790,10 @@ export function AgentSessionConsole({
                     maximumHeight={240}
                     value={permissionReplyText((sessionQuery.data?.currentRequests ?? sessionQuery.data?.messages)?.flatMap(message => message.questions ?? []) ?? [], reply)}
                     onChange={(event) => {
-                      setReply(permissionReplyText((sessionQuery.data?.currentRequests ?? sessionQuery.data?.messages)?.flatMap(message => message.questions ?? []) ?? [], event.target.value, true));
+                      const text = permissionReplyText((sessionQuery.data?.currentRequests ?? sessionQuery.data?.messages)?.flatMap(message => message.questions ?? []) ?? [], event.target.value, true);
+                      const revision = standalonePlanApprovalRevision(sessionQuery.data, text, replyFiles.length, showPermissionApproval || Boolean(mergePreparation));
+                      typedApproval.current = revision && selected.agentSessionId ? { sessionId: selected.agentSessionId, revision } : undefined;
+                      setReply(text);
                       if (send.isError && send.variables?.sessionId === selected.agentSessionId) send.reset();
                     }}
                     placeholder={t("agentSessionReplyPlaceholder", { agent: agentLabel(selected, t) })}

@@ -44,7 +44,7 @@ for (const width of [353, 812, 1440]) for(const theme of ["light","dark"] as con
     await page.clock.install();
     await page.goto(`/?product=${fixture.productId}&console=agent&session=${id}`);
     const banner=page.locator(".agent-plan-inline-approval");
-    const approve=banner.getByRole("button",{name:"批准",exact:true});
+    const approve=banner.getByRole("button",{name:"批准并继续",exact:true});
     const reason=banner.locator("small");
     // AND-375: the loading boundary now includes the approval banner. Once
     // detail arrives, verify inline actions and visible blocking reasons.
