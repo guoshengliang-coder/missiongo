@@ -325,7 +325,7 @@ for (const viewport of [
       await expect(reply.locator("textarea")).toHaveValue("");
       await expect.poll(() => sent.length).toBe(1);
       expect(sent[0]).toMatchObject({ text: "授权请求 mcp-confirm-1: 取消" });
-      await expect(card.getByRole("button", { name: "批准并继续", exact: true })).toBeDisabled();
+      await expect(card.getByRole("button", { name: "批准", exact: true })).toBeDisabled();
     });
   });
 }
