@@ -110,3 +110,21 @@ it("only offers an unlinked waiting state for the live current pending revision"
   expect(isUnlinkedPlanPending({...base,planApprovalState:{approved:true,revision:"v1",continuationQueued:false}})).toBe(true);
   expect(isUnlinkedPlanPending({...base,planApprovalState:{approved:true,revision:"v2",continuationQueued:false}})).toBe(false);
 });
+
+it("routes only standalone assent for the current ready plan to formal approval", async () => {
+  const { standalonePlanApprovalRevision } = await import("./agent-plan-content");
+  const session = {
+    canApprovePlan: true,
+    planApprovalStatus: { code: "ready" },
+    planApproval: { revision: "v2", plan: "Current review" },
+  } as AgentSession;
+  for (const text of ["批准", " 同意 "]) {
+    expect(standalonePlanApprovalRevision(session, text, 0, false)).toBe("v2");
+  }
+  for (const text of ["继续", "立即开工", "「批准」", "如果通过就批准", "批准旧方案", "不要批准"]) {
+    expect(standalonePlanApprovalRevision(session, text, 0, false)).toBeUndefined();
+  }
+  expect(standalonePlanApprovalRevision(session, "批准", 1, false)).toBeUndefined();
+  expect(standalonePlanApprovalRevision(session, "批准", 0, true)).toBeUndefined();
+  expect(standalonePlanApprovalRevision({ ...session, planApprovalStatus: { code: "not_approval" } }, "批准", 0, false)).toBeUndefined();
+});

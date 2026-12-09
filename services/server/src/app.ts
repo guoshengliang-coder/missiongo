@@ -92,7 +92,7 @@ import { McpAttachmentUploads, MCP_UPLOAD_CHUNK_BYTES } from "./mcp-attachment-u
 import { AttachmentStorage, MAX_ATTACHMENT_BYTES, MEBIBYTE } from "./attachment-storage.js";
 import { AgentSessionAttachments, type AgentSessionAttachment } from "./agent-session-attachments.js";
 import { AgentApprovalStore, type AgentApproval } from "./agent-approval-store.js";
-import { PlanApprovalService, type PlanApprovalBlockReason } from "./plan-approval.js";
+import { fixedPlanNeutralReplies, PlanApprovalService, type PlanApprovalBlockReason } from "./plan-approval.js";
 import { BROWSER_UNREADABLE_IMAGE_TYPES, heicToJpeg } from "./image-decode.js";
 import { AiTitleService } from "./ai-title.js";
 import { withDeliveryAttention } from "./delivery-attention.js";
@@ -3128,6 +3128,12 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     return loadExternalSession(request, sessionId);
   });
 
+  const planApprovalEvidence = (sessionId: string, members: readonly AgentSessionListItem[], proposal: ReturnType<typeof planApprovals.registered>) => ({
+    messages: storedMessages.context(sessionId,members,proposal?.nativeSourceId,proposal?.documentId ? fixedPlanNeutralReplies : undefined),
+    planHasLaterAttachments: Boolean(proposal?.documentId && !proposal.approved && proposal.requestedAt
+      && storedMessages.hasAttachmentsAfter(members,proposal.requestedAt)),
+  });
+
   const planApprovalContext = (request: FastifyRequest, sessionId: string, operate = false) => {
     const accountId = requireAccountId(request);
     const members = consoleSessions.members(accountId, sessionId);
@@ -3143,7 +3149,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       } catch { canApprovePlan = false; }
       if (operate && !canApprovePlan) throw new MissionGoError("ai_not_permitted", "This account may not approve this implementation plan.", 403);
       const registered = planApprovals.registered(loaded);
-      const session = { ...loaded, messages:storedMessages.context(sessionId,members,registered?.nativeSourceId), attention, canApprovePlan };
+      const session = { ...loaded, ...planApprovalEvidence(sessionId,members,registered), attention, canApprovePlan };
       if (!unavailableReason && session.nativeConnection?.state !== "connected") unavailableReason = "connection_unavailable";
       return { session, unavailableReason, members };
     }
@@ -3158,7 +3164,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     if (operate && !canApprovePlan) throw new MissionGoError("ai_not_permitted","This account may not approve this implementation plan.",403);
     const response=agentSessionResponse(loaded);
     const registered=planApprovals.registered(response);
-    return { session: { ...response, messages:storedMessages.context(sessionId,members,registered?.nativeSourceId), attention, canApprovePlan }, unavailableReason, members };
+    return { session: { ...response, ...planApprovalEvidence(sessionId,members,registered), attention, canApprovePlan }, unavailableReason, members };
   };
 
   const resumeApprovedPlan = (accountId:string,sessionId:string) => {
@@ -3215,8 +3221,8 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
 
   app.get("/api/v1/agent-sessions/:sessionId", async (request) => {
     const { sessionId } = request.params as { sessionId: string };
-    const { session, unavailableReason, members } = planApprovalContext(request, sessionId);
-    const assessment = planApprovals.assess(session, unavailableReason);
+    const { session: { planHasLaterAttachments, ...session }, unavailableReason, members } = planApprovalContext(request, sessionId);
+    const assessment = planApprovals.assess({...session,planHasLaterAttachments}, unavailableReason);
     const accountId = requireAccountId(request);
     const recent=(request.query as {history?:string}).history === "recent";
     const page=recent ? storedMessages.page(sessionId,members) : undefined;

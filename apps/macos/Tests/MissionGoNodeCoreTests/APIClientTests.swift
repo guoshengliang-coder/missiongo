@@ -794,6 +794,29 @@ final class APIClientTests: XCTestCase {
         XCTAssertEqual((wire["history"] as? [String: Any])?["cursor"] as? String, "opaque-anchor")
     }
 
+    func testCodexObservationSettingsPreserveHistoryOnUpload() throws {
+        let histories = [
+            AgentHistoryMetadata(complete: true),
+            AgentHistoryMetadata(cursor: "opaque-anchor", complete: false),
+            AgentHistoryMetadata(complete: false, error: "unavailable"),
+        ]
+        for history in histories {
+            let report = AgentSessionReport(status: "idle", messages: [
+                AgentSessionMessage(sourceId: "answer", role: "agent", text: "Recent answer")
+            ]).reportingHistory(history)
+                .reportingFailure(nil)
+                .reportingSettings(model: "test-model", effort: "high", settingsRevision: nil, settingsError: nil)
+                .reportingReplyReadiness(CodexReplyReadiness(state: "unknown"))
+            let uploadable = try APIClient.uploadableSnapshot(report)
+            let wire = try APIClient.encoder.encode(uploadable)
+            let decoded = try JSONDecoder().decode(AgentSessionReport.self, from: wire)
+            XCTAssertEqual(decoded.history, history)
+            XCTAssertEqual(decoded.model, "test-model")
+            XCTAssertEqual(decoded.effort, "high")
+            XCTAssertEqual(decoded.messages, report.messages)
+        }
+    }
+
     func testShortenedRecentUploadCannotClaimCompleteHistory() throws {
         let report = AgentSessionReport(status: "idle", messages: [
             AgentSessionMessage(sourceId: "large", role: "agent", text: String(repeating: "字", count: 4_000_001))

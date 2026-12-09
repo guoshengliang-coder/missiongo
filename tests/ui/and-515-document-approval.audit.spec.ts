@@ -69,7 +69,7 @@ for(const surface of ["console","panel"] as const) for(const width of [320,1440]
   await modal.getByRole("button",{name:"关闭",exact:true}).click();await expect(reply).toHaveValue("保留聊天草稿");
   await expect(page.getByRole("region",{name:label,exact:true})).toHaveCount(0);
   expect(new Set(state.keys.slice(0,2)).size).toBe(1);expect(state.commands).toBe(0);
-  await expect(page.getByRole("button",{name:"批准",exact:true})).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"批准并继续",exact:true})).toHaveCount(0);
  });
 }
 for(const surface of ["console","panel"] as const) for(const [code,text] of [

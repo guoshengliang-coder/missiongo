@@ -13,6 +13,15 @@ export function currentPlan(session: AgentSession | undefined) {
   return offer && offer.revision !== saved?.revision ? offer : saved ?? offer;
 }
 
+export function standalonePlanApprovalRevision(
+  session: AgentSession | undefined, text: string, attachmentCount: number, blocked: boolean,
+): string | undefined {
+  const offer = session?.planApproval;
+  if (blocked || attachmentCount || session?.sessionPurpose === "integration" || !/^(批准|同意)$/u.test(text.trim())
+    || !session?.canApprovePlan || session.planApprovalStatus?.code !== "ready" || !offer?.plan?.trim()) return;
+  return offer.revision;
+}
+
 /** The durable approval remains readable; its acknowledgement ends on actual native progress. */
 export function planContinuationObserved(session: AgentSession | undefined): boolean {
   const approved = session?.planApprovalState;
@@ -89,13 +98,18 @@ function PendingPlanRecord({session,blocked}:{session:AgentSession;blocked:boole
   const [elapsed,setElapsed]=useState(false);
   useEffect(()=>{const timer=setTimeout(()=>setElapsed(true),5000);return ()=>clearTimeout(timer);},[]);
   const plan=currentPlan(session)!;
+  if (plan.documentId) return <section className="agent-plan-record" aria-label={t("agentPlanRecord")}>
+    <MarkdownText>{[plan.plan, plan.validation].filter(Boolean).join("\n\n")}</MarkdownText>
+    {!plan.plan?.includes(`?planDocument=${plan.documentId}`) && (
+      <a href={`/?planDocument=${encodeURIComponent(plan.documentId)}`}>{t("agentPlanViewSaved")}</a>
+    )}
+    <InlinePlanApproval session={session} blocked={blocked} />
+  </section>;
   return <section className="agent-plan-record" aria-label={t("agentPlanRecord")}>
     <p className="agent-session-muted">{t(elapsed ? "agentPlanUnlinked" : "agentPlanSyncing")}</p>
     {elapsed && <>
-      {plan.documentId
-        ? <a href={`/?planDocument=${encodeURIComponent(plan.documentId)}`} target="_blank" rel="noopener noreferrer">{t("agentPlanViewSaved")}</a>
-        : <details><summary>{t("agentPlanViewSaved")}</summary><MarkdownText>{[plan.plan,plan.validation].filter(Boolean).join("\n\n")}</MarkdownText></details>}
-      {!plan.documentId && <InlinePlanApproval session={session} blocked={blocked} />}
+      <details><summary>{t("agentPlanViewSaved")}</summary><MarkdownText>{[plan.plan,plan.validation].filter(Boolean).join("\n\n")}</MarkdownText></details>
+      <InlinePlanApproval session={session} blocked={blocked} />
     </>}
   </section>;
 }

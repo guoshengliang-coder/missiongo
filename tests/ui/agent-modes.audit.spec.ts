@@ -48,7 +48,7 @@ test("registered plan presents its exact scope and validation without classifier
  const plan=page.getByRole("region",{name:"方案记录",exact:true});
  await plan.getByText("查看已登记方案",{exact:true}).click();
  await expect(plan).toBeVisible();await expect(plan).toContainText(session.planApproval.plan);await expect(plan).toContainText(session.planApproval.validation);await expect(plan).toContainText("AND-400");
- await expect(banner.getByRole("button",{name:"批准",exact:true})).toBeEnabled();
+ await expect(banner.getByRole("button",{name:"批准并继续",exact:true})).toBeEnabled();
 });
 
 for (const [kind, mode] of [["claude_code", "bypassPermissions"], ["codex", "auto"], ["opencode", "build"]]) {
@@ -69,7 +69,7 @@ for (const [kind, mode] of [["claude_code", "bypassPermissions"], ["codex", "aut
    if(width===320) await page.locator(".agent-session-quick-settings").getByRole("button",{name:"更多操作",exact:true}).click();
    await expect(page.locator(".agent-session-quick-settings").getByRole("combobox",{name:"权限模式",exact:true})).toHaveAttribute("data-value",mode!);
    if(width===320) await page.keyboard.press("Escape");
-   await expect(page.locator(".agent-plan-inline-approval").getByRole("button",{name:"批准",exact:true})).toBeEnabled({timeout:10000});
+   await expect(page.locator(".agent-plan-inline-approval").getByRole("button",{name:"批准并继续",exact:true})).toBeEnabled({timeout:10000});
    await expect(page.getByText("方案批准后才生效",{exact:false})).toHaveCount(0);
    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   });

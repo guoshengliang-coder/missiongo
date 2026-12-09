@@ -25,6 +25,7 @@ for (const width of [320, 1440]) for (const theme of ["light", "dark"] as const)
       await page.route("**/api/v1/agent-sessions**", route => {
         const path = new URL(route.request().url()).pathname;
         if (path.endsWith("/plan-approval")) {
+          expect(route.request().postDataJSON()).toEqual({ revision: plan.revision });
           approved = true;
           return route.fulfill({ status: 201, json: { approved: true, revision: plan.revision, continuationQueued: false } });
         }
@@ -34,6 +35,7 @@ for (const width of [320, 1440]) for (const theme of ["light", "dark"] as const)
             { id: "native-plan", sourceId: "native-plan", role: agentKind === "claude_code" ? "agent" : "plan", text: plan.plan + "\n\n验证安排：\n" + plan.validation + "\n\n请批准以上实施范围。", occurredAt: plan.submittedAt },
             ...(approved ? [{ id: "implementation-result", sourceId: "implementation-result", role: "agent", text: "批准后执行完成的最新正文", occurredAt: "2026-11-05T01:00:00.000Z" }] : [])],
           implementationPlan: { ...plan, approved, ...(approved ? { approvedAt: "2026-11-05T00:01:00.000Z" } : {}) },
+          canApprovePlan: !approved,
           planApprovalStatus: { code: approved ? "approved" : "ready" },
           ...(approved ? { planApprovalState: { approved: true, revision: plan.revision, continuationQueued: false } }
             : { planApproval: { ...plan, reason: "等待审批" } }),
@@ -66,7 +68,13 @@ for (const width of [320, 1440]) for (const theme of ["light", "dark"] as const)
         expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
       }
       await area.evaluate(node => { node.scrollTop = node.scrollHeight; node.dispatchEvent(new Event("scroll", { bubbles: true })); });
-      await card.getByRole("button", { name: "批准", exact: true }).click();
+      const typedApproval = agentKind === "codex";
+      if (typedApproval) {
+        await reply.fill("同意");
+        await reply.press("Enter");
+      } else {
+        await card.getByRole("button", { name: "批准并继续", exact: true }).click();
+      }
       await advanceSessionDetailPoll(page);
       await expect(card).toContainText("方案已批准");
       if (surface === "console") await expect(page.locator(".agent-console-attention-banner--approval")).toHaveCount(0);
@@ -76,7 +84,7 @@ for (const width of [320, 1440]) for (const theme of ["light", "dark"] as const)
       const bounds = await area.evaluate(node => ({ bottom: node.scrollHeight - node.clientHeight, top: node.scrollTop }));
       expect(bounds.bottom - bounds.top).toBeLessThanOrEqual(2);
       await expect(card).toContainText(plan.validation);
-      await expect(reply).toHaveValue("保留尚未发送的草稿");
+      await expect(reply).toHaveValue(typedApproval ? "" : "保留尚未发送的草稿");
       if (agentKind === "codex" || agentKind === "claude_code") {
         const path = info.outputPath(`plan-${surface}-${agentKind}-${width}-${theme}.png`);
         await page.screenshot({ path, animations: "disabled" });

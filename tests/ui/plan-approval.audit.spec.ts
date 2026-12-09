@@ -37,7 +37,7 @@ for(const width of [320,1440]) for(const theme of ["light","dark"] as const) tes
     await page.goto(`/?product=${fixture.productId}&console=agent&session=${offline.id}`);
     const banner=page.locator(".agent-plan-inline-approval");
     await expect(page.getByText(/该会话尚未加载到已连接的 Codex 运行时/)).toBeVisible();
-    const button=banner.getByRole("button",{name:"批准",exact:true});await expect(button).toBeEnabled({timeout:10000});
+    const button=banner.getByRole("button",{name:"批准并继续",exact:true});await expect(button).toBeEnabled({timeout:10000});
     await button.click();await expect(page.getByText("批准已保存，等待原连接恢复后续办一次；若会话已继续或上下文变化，将不再补发。",{exact:true})).toBeVisible();
     await expect(page.getByRole("region",{name:"方案记录",exact:true})).toHaveCount(0);
     expect(posts).toBe(1);await expect(page.locator(".agent-console-message-outgoing")).toHaveCount(0);
@@ -75,7 +75,7 @@ for (const viewport of [{ width: 353, height: 757 }, { width: 1440, height: 900 
     const textarea = page.locator(".agent-console-reply textarea");
     await textarea.fill("保留这段尚未发送的补充说明");
     await page.locator('input[type="file"]').last().setInputFiles({ name: "draft.txt", mimeType: "text/plain", buffer: Buffer.from("unsent attachment") });
-    const button = page.getByRole("button", { name: /^(批准|Approve)$/ });
+    const button = page.getByRole("button", { name: /^(批准并继续|Approve and continue)$/ });
     await expect(button).toBeVisible({timeout:10000});
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     const path = testInfo.outputPath(`approval-${viewport.width}.png`);
@@ -108,7 +108,7 @@ test("an unavailable connection keeps approval visible but disabled; stale rejec
   });
   const open = () => page.goto(`/?product=${fixture.productId}&console=agent&session=${id}`);
   await open();
-  const button = page.getByRole("button", { name: /^(批准|Approve)$/ });
+  const button = page.getByRole("button", { name: /^(批准并继续|Approve and continue)$/ });
   await expect(page.locator(".agent-plan-inline-approval")).toBeVisible({timeout:10000});
   await expect(button).toBeVisible({timeout:10000});
   await expect(button).toBeDisabled({timeout:10000});
@@ -133,7 +133,7 @@ test("other yellow attention types do not offer the approval shortcut", async ({
     });
     await page.goto(`/?product=${fixture.productId}&console=agent&session=${id}`);
     await expect(page.locator(".agent-console-attention-banner")).toBeVisible();
-    await expect(page.getByRole("button", { name: /^(批准|Approve)$/ })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^(批准并继续|Approve and continue)$/ })).toHaveCount(0);
     await page.unroute("**/api/v1/agent-sessions**");
   }
 });
@@ -149,7 +149,7 @@ for (const theme of ["light", "dark"] as const) {
     });
     await page.goto(`/?product=${fixture.productId}&console=agent&session=${id}`);
     const banner = page.locator(".agent-plan-inline-approval");
-    await expect(banner.getByRole("button", { name: /^(批准|Approve)$/ })).toBeDisabled({timeout:10000});
+    await expect(banner.getByRole("button", { name: /^(批准并继续|Approve and continue)$/ })).toBeDisabled({timeout:10000});
 
 
 
@@ -181,7 +181,7 @@ for (const theme of ["light", "dark"] as const) {
       await page.goto(`/?product=${fixture.productId}&console=agent&session=${id}`);
       const banner = page.locator(".agent-plan-inline-approval");
       await expect(banner).toBeVisible({timeout:10000});
-      await expect(banner.getByRole("button", { name: "批准", exact: true })).toBeEnabled();
+      await expect(banner.getByRole("button", { name: "批准并继续", exact: true })).toBeEnabled();
       await expect(page.locator(".agent-console-message-agent").filter({ hasText: "剩余不确定性" })).toBeVisible();
       expect(approvals).toBe(0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -232,7 +232,7 @@ for (const width of [320, 1440]) for (const theme of ["light", "dark"] as const)
       });
       await page.goto(`/?product=${fixture.productId}&console=agent&session=${external.id}`);
       const banner = page.locator(".agent-plan-inline-approval");
-      const button = banner.getByRole("button", { name: "批准", exact: true });
+      const button = banner.getByRole("button", { name: "批准并继续", exact: true });
       await expect(button).toBeEnabled({timeout:10000});
       await expect(page.locator(".agent-console-connection-banner")).toContainText("领取前方案审批");
 
@@ -311,7 +311,7 @@ for (const viewport of [{ width: 320, height: 900, theme: "dark" }, { width: 144
       await expect(attention.locator("summary")).not.toHaveText("方案已批准");
       phase = "new-plan";
       await page.reload();
-      await expect(plan.getByRole("button", { name: "批准", exact: true })).toBeEnabled();
+      await expect(plan.getByRole("button", { name: "批准并继续", exact: true })).toBeEnabled();
       await page.unroute("**/api/v1/agent-sessions**");
     }
   });
