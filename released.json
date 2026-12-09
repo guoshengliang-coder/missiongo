@@ -39,8 +39,8 @@
       ]
     },
     "macosApp": {
-      "version": "0.4.102",
-      "commit": "f20d095942c3c22c0b92ac3a3066c242eda0ac7d",
+      "version": "0.4.103",
+      "commit": "6af134eb279a2b18bee1ba5668034767cc1546a0",
       "versionFile": "apps/macos/version.properties",
       "versionProperty": "missiongoMacosVersion",
       "paths": [
