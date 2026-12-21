@@ -215,7 +215,8 @@ final class AppModel: ObservableObject {
          connectionDiagnosis: ServerConnection.Diagnosis? = nil,
          update: AppUpdater.Available? = nil, updateActivity: UpdateActivity? = nil,
          updateService: any ClientUpdateService = LiveClientUpdateService(),
-         previewLoopTask: Task<Void, Never>? = nil) {
+         previewLoopTask: Task<Void, Never>? = nil,
+         agentFailures: [LocalAgent: CLIProbeFailure] = [:]) {
         isPreview = true
         showsRevokedNotice = false
         serverOverride = nil
@@ -246,6 +247,17 @@ final class AppModel: ObservableObject {
                 integrationStates[agent] = integration
             }
             skillSync[agent] = AgentSkillSnapshot(localVersion: "5.15.0", expectedVersion: "5.15.0", syncState: "ready")
+        }
+        for (agent, failure) in agentFailures {
+            if agent == .claudeCode { claude = .checkFailed(failure) }
+            if agent == .codex { codex = .checkFailed(failure) }
+            let command = agent == .claudeCode ? "claude" : "codex"
+            let state = ["attempt": UUID().uuidString,
+                         "issue": failure.summary + "。" + failure.hint(command: command)]
+            if let data = try? JSONSerialization.data(withJSONObject: state),
+               let integration = try? JSONDecoder().decode(LocalIntegrations.State.self, from: data) {
+                integrationStates[agent.rawValue] = integration
+            }
         }
     }
     #endif

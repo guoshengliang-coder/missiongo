@@ -70,37 +70,10 @@ public struct ShellEnvironment: Sendable, Equatable {
     }
 
     static func loginShellPath(timeout: TimeInterval) -> String? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
-        process.arguments = ["-lc", "printf '%s%s' '\(marker)' \"$PATH\""]
-        process.standardInput = FileHandle.nullDevice
-        let stdout = Pipe()
-        process.standardOutput = stdout
-        process.standardError = FileHandle.nullDevice
-
-        let finished = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in finished.signal() }
-        do {
-            try process.run()
-        } catch {
-            return nil
-        }
-        let output = Locked(Data())
-        let reader = DispatchSemaphore(value: 0)
-        DispatchQueue.global().async {
-            let data = stdout.fileHandleForReading.readDataToEndOfFile()
-            output.withLock { $0 = data }
-            reader.signal()
-        }
-        // A shell profile that waits on something (a keychain prompt, a slow
-        // network mount) must not keep the app from starting.
-        if finished.wait(timeout: .now() + timeout) == .timedOut {
-            process.terminate()
-            return nil
-        }
-        _ = reader.wait(timeout: .now() + 1)
-        guard process.terminationStatus == 0 else { return nil }
-        return extractPath(fromShellOutput: String(data: output.current, encoding: .utf8) ?? "")
+        let result = Commands.runSync("/bin/zsh", ["-lc", "printf '%s%s' '\(marker)' \"$PATH\""],
+                                      environment: ShellEnvironment.resolve(), timeout: timeout)
+        guard result.code == 0 else { return nil }
+        return extractPath(fromShellOutput: result.stdout)
     }
 
     /// PATH lookup for a bare command name, the way `spawn("claude")` does it.
@@ -122,15 +95,21 @@ public struct ShellEnvironment: Sendable, Equatable {
 
 // MARK: - Running short commands
 
+public enum CommandFailure: Equatable, Sendable {
+    case notFound, launchFailed, timedOut, outputLimit, outputIncomplete, ioFailure
+}
+
 public struct CommandResult: Equatable, Sendable {
     public let code: Int32
     public let stdout: String
     public let stderr: String
+    public let failure: CommandFailure?
 
-    public init(code: Int32, stdout: String, stderr: String) {
+    public init(code: Int32, stdout: String, stderr: String, failure: CommandFailure? = nil) {
         self.code = code
         self.stdout = stdout
         self.stderr = stderr
+        self.failure = failure
     }
 }
 
@@ -150,64 +129,16 @@ public enum Commands {
         }
     }
 
-    static func runSync(_ file: String, _ args: [String], environment: ShellEnvironment, directory: String? = nil) -> CommandResult {
-        // A binary that is not installed and one that fails are the same thing to
-        // every caller: not usable. Both come back as a non-zero code.
+    static func runSync(_ file: String, _ args: [String], environment: ShellEnvironment,
+                        directory: String? = nil, timeout: TimeInterval = Commands.timeout) -> CommandResult {
         guard let executable = environment.which(file) else {
-            return CommandResult(code: -1, stdout: "", stderr: "在 PATH 中找不到 \(file)：\(environment.path)")
+            return CommandResult(code: -1, stdout: "", stderr: "在命令路径中找不到 \(file)", failure: .notFound)
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = args
         process.environment = environment.environment
         if let directory { process.currentDirectoryURL = URL(fileURLWithPath: directory) }
-        process.standardInput = FileHandle.nullDevice
-        let stdout = Pipe()
-        let stderr = Pipe()
-        process.standardOutput = stdout
-        process.standardError = stderr
-
-        let finished = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in finished.signal() }
-        do {
-            try process.run()
-        } catch {
-            return CommandResult(code: -1, stdout: "", stderr: error.localizedDescription)
-        }
-        // Both pipes are drained concurrently: a child that fills one pipe's
-        // buffer while nobody reads it would never exit.
-        let out = Locked(Data())
-        let err = Locked(Data())
-        let group = DispatchGroup()
-        group.enter()
-        DispatchQueue.global().async {
-            let data = stdout.fileHandleForReading.readDataToEndOfFile()
-            out.withLock { $0 = data }
-            group.leave()
-        }
-        group.enter()
-        DispatchQueue.global().async {
-            let data = stderr.fileHandleForReading.readDataToEndOfFile()
-            err.withLock { $0 = data }
-            group.leave()
-        }
-        if finished.wait(timeout: .now() + timeout) == .timedOut {
-            process.terminate()
-            _ = group.wait(timeout: .now() + 1)
-            let text = String(data: err.current, encoding: .utf8) ?? ""
-            return CommandResult(
-                code: -1,
-                stdout: String(data: out.current, encoding: .utf8) ?? "",
-                stderr: "\(text)\(file) 在 \(Int(timeout)) 秒内没有结束"
-            )
-        }
-        // A grandchild that inherited the pipe can keep it open after the command
-        // itself exited; the answer is already complete by then.
-        _ = group.wait(timeout: .now() + 2)
-        return CommandResult(
-            code: process.terminationStatus,
-            stdout: String(data: out.current, encoding: .utf8) ?? "",
-            stderr: String(data: err.current, encoding: .utf8) ?? ""
-        )
+        return ShortProcess.capture(process, timeout: timeout)
     }
 }

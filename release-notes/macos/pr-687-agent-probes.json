@@ -1,0 +1,9 @@
+{
+  "pullRequest": 687,
+  "items": [
+    {
+      "key": "PR-687",
+      "title": "修复长时间运行后 Claude Code 和 Codex 检测卡住、误报未安装的问题。升级后请在 Agent 状态中点击「重新检查」。"
+    }
+  ]
+}

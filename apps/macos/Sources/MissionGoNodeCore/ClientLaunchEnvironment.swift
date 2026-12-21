@@ -65,22 +65,20 @@ extension ShellEnvironment {
         process.standardError = FileHandle.nullDevice
         let output = Pipe()
         process.standardOutput = output
+        let owner = ShortProcess(process, pipes: [output])
+        defer { owner.close() }
         let finished = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in finished.signal() }
         do { try process.run() } catch { throw LaunchError("无法启动终端环境读取；请检查本机 Shell 设置。") }
-        defer {
-            if process.isRunning { _ = kill(process.processIdentifier, SIGKILL) }
-            try? output.fileHandleForReading.close()
-        }
         let descriptor = output.fileHandleForReading.fileDescriptor
         let flags = fcntl(descriptor, F_GETFL)
         guard flags >= 0, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) >= 0 else {
             throw LaunchError("无法读取终端环境。")
         }
-        let deadline = Date().addingTimeInterval(timeout)
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
         var data = Data()
         var chunk = [UInt8](repeating: 0, count: 8192)
-        while Date() < deadline, data.count < 2_000_000 {
+        while ProcessInfo.processInfo.systemUptime < deadline, data.count < 2_000_000 {
             var watched = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
             let ready = poll(&watched, 1, 50)
             if ready < 0, errno == EINTR { continue }

@@ -23,7 +23,7 @@ enum ClaudeModelProbe {
         return ClaudeModelCatalog.options(fromInitialize: body)
     }
 
-    static func fetch(environment: ShellEnvironment) -> [AgentModelOption]? {
+    static func fetch(environment: ShellEnvironment, timeout: TimeInterval = ClaudeModelProbe.timeout) -> [AgentModelOption]? {
         guard let executable = environment.which("claude") else { return nil }
         let requestId = UUID().uuidString
         let process = Process()
@@ -41,32 +41,24 @@ enum ClaudeModelProbe {
             "type": "control_request", "request_id": requestId,
             "request": ["subtype": "initialize"],
         ]) else { return nil }
+        let owner = ShortProcess(process, pipes: [input, output])
+        defer { owner.close() }
         do { try process.run() } catch { return nil }
-        defer {
-            try? input.fileHandleForWriting.close()
-            if process.isRunning { process.terminate() }
-            // Reap the short-lived probe without waiting for a hung CLI.
-            if process.isRunning {
-                DispatchQueue.global().async { process.waitUntilExit() }
-            } else {
-                process.waitUntilExit()
-            }
-        }
-        do { try input.fileHandleForWriting.write(contentsOf: request + Data([0x0a])) }
-        catch { return nil }
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        guard ShortProcess.write(request + Data([0x0a]), to: input.fileHandleForWriting, deadline: deadline) else { return nil }
 
         let descriptor = output.fileHandleForReading.fileDescriptor
         let flags = fcntl(descriptor, F_GETFL)
-        _ = fcntl(descriptor, F_SETFL, flags | O_NONBLOCK)
-        let deadline = Date().addingTimeInterval(timeout)
+        guard flags >= 0, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) >= 0 else { return nil }
         var buffer = Data()
         var chunk = [UInt8](repeating: 0, count: 8192)
-        while Date() < deadline && buffer.count < 1_000_000 {
+        while ProcessInfo.processInfo.systemUptime < deadline && buffer.count < 1_000_000 {
             var watched = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
             let pollResult = poll(&watched, 1, 200)
-            if pollResult < 0 { return nil }
+            if pollResult < 0 { if errno == EINTR { continue }; return nil }
             if pollResult == 0 { continue }
             let count = read(descriptor, &chunk, chunk.count)
+            if count < 0, errno == EAGAIN || errno == EINTR { continue }
             if count <= 0 { return nil }
             buffer.append(contentsOf: chunk.prefix(count))
             while let end = buffer.firstIndex(of: 0x0a) {

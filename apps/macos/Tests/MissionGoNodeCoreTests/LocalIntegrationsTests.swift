@@ -35,6 +35,25 @@ final class LocalIntegrationsTests: XCTestCase {
         DispatchJob(dispatchId: "test", itemKeys: ["AND-1"], repoPath: "/unused", mode: "plan", nodeName: "Test")
     }
 
+    func testLegacyMissingInstallMessageDoesNotSurviveAsAnUnverifiedDiagnosis() async throws {
+        let saved = defaults()
+        let access = LocalIntegrations(defaults: saved)
+        let attempt = access.begin(.claudeCode)
+        access.finish(.claudeCode, attempt: attempt, version: nil, issue: "未安装。确认已安装 claude")
+        let restored = LocalIntegrations(defaults: saved)
+        let state = try XCTUnwrap(restored.state(for: .claudeCode))
+        XCTAssertEqual(state.attempt, attempt)
+        XCTAssertNil(state.version)
+        XCTAssertEqual(state.issue, "上次未能确认命令状态，请点击重新检查。")
+        let base = AccessTestAdapter(kind: "claude_code", fail: false)
+        let detected = await ConsentedAgentAdapter(agent: .claudeCode, base: base, access: restored).detect()
+        XCTAssertNil(detected)
+        XCTAssertEqual(base.calls.current, [], "An upgrade must not silently probe or re-enable an integration")
+        access.finish(.claudeCode, attempt: attempt, version: "2.1.318")
+        XCTAssertEqual(restored.state(for: .claudeCode)?.version, "2.1.318")
+        XCTAssertNil(restored.state(for: .claudeCode)?.issue)
+    }
+
     func testBothClientsStartDisabledAndNeverProbeNativeAdapters() async throws {
         let access = LocalIntegrations(defaults: defaults())
         for agent in LocalAgent.allCases {

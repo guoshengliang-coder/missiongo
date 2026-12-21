@@ -1486,10 +1486,14 @@ final class CodexPreflightTests: XCTestCase {
     }
 
     func testInstalledCodexProbeFailureIsUnreadyWithoutLeakingOutput() async throws {
-        for (code, classification) in [(Int32(-1), "timeout"), (Int32(2), "exit_2"), (Int32(0), "unrecognized_version")] {
+        let failures: [(Int32, CommandFailure?, String)] = [
+            (-1, .timedOut, "检测超时"), (-1, .launchFailed, "命令无法启动"),
+            (-1, .ioFailure, "无法完整读取检测结果"), (2, nil, "退出码 2"), (0, nil, "无法识别版本"),
+        ]
+        for (code, failure, classification) in failures {
             let candidate = await CodexPreflight.detectionReport(binary: "fixture-codex", run: { _, args in
                 XCTAssertEqual(args, ["--version"])
-                return CommandResult(code: code, stdout: "private-output", stderr: "private-diagnostic")
+                return CommandResult(code: code, stdout: "private-output", stderr: "private-diagnostic", failure: failure)
             })
             let report = try XCTUnwrap(candidate)
             XCTAssertEqual(report.kind, "codex")
