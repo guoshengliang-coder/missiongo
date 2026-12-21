@@ -34,20 +34,15 @@ enum CodexConfigurationProbe {
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
+        let owner = ShortProcess(process, pipes: [input, output])
+        defer { owner.close() }
         do { try process.run() } catch { return nil }
-        defer {
-            try? input.fileHandleForWriting.close()
-            if process.isRunning { process.terminate() }
-            // Bound cleanup too: a broken CLI may ignore SIGTERM.
-            let pid = process.processIdentifier
-            DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
-                if process.isRunning { _ = kill(pid, SIGKILL) }
-                process.waitUntilExit()
-            }
-        }
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
         func send(_ object: [String: Any]) throws {
             let data = try JSONSerialization.data(withJSONObject: object)
-            try input.fileHandleForWriting.write(contentsOf: data + Data([0x0a]))
+            guard ShortProcess.write(data + Data([0x0a]), to: input.fileHandleForWriting, deadline: deadline) else {
+                throw LaunchError("配置探测写入失败或超时。")
+            }
         }
         do {
             try send(["id": 1, "method": "initialize", "params": [
@@ -57,12 +52,11 @@ enum CodexConfigurationProbe {
         let descriptor = output.fileHandleForReading.fileDescriptor
         let flags = fcntl(descriptor, F_GETFL)
         guard flags >= 0, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) >= 0 else { return nil }
-        let deadline = Date().addingTimeInterval(timeout)
         var buffer = Data()
         var bytesRead = 0
         var initialized = false
         var chunk = [UInt8](repeating: 0, count: 8192)
-        while Date() < deadline && bytesRead < 4_000_000 {
+        while ProcessInfo.processInfo.systemUptime < deadline && bytesRead < 4_000_000 {
             var watched = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
             let ready = poll(&watched, 1, 100)
             if ready < 0 { if errno == EINTR { continue }; return nil }

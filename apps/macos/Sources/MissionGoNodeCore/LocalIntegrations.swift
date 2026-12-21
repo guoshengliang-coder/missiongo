@@ -48,7 +48,15 @@ public final class LocalIntegrations: @unchecked Sendable {
             guard JSONSerialization.isValidJSONObject(entry.value),
                   let data = try? JSONSerialization.data(withJSONObject: entry.value),
                   let state = try? JSONDecoder().decode(State.self, from: data) else { return }
-            result[entry.key] = state
+            // Old clients stored every version-check failure as “not installed”.
+            // Keep the pause/consent, but do not repeat that unverified diagnosis
+            // after an upgrade or silently probe again in the background.
+            if state.version == nil, state.issue?.hasPrefix("未安装。") == true {
+                result[entry.key] = State(attempt: state.attempt, version: nil,
+                    issue: "上次未能确认命令状态，请点击重新检查。")
+            } else {
+                result[entry.key] = state
+            }
         }
     }
 

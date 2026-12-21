@@ -50,9 +50,7 @@ public enum Preflight {
     }
 
     public static func claudeVersion(run: CommandRunner) async -> String? {
-        let result = await run("claude", ["--version"])
-        guard result.code == 0 else { return nil }
-        return parseClaudeVersion(result.stdout)
+        await CLIVersionCheck.check(binary: "claude", run: run).version
     }
 
     public static func claudeAuthStatus(run: CommandRunner) async -> AuthStatus? {
@@ -111,8 +109,10 @@ public enum Preflight {
         home: String = Paths.homeDirectory(),
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) async -> Result {
-        guard let version = await claudeVersion(run: run) else {
-            return .failed(reason: "本机找不到可用的 claude 命令：确认 Claude Code 已安装，且 claude --version 能正常运行。")
+        let version: String
+        switch await CLIVersionCheck.check(binary: "claude", run: run) {
+        case let .available(value): version = value
+        case let .failed(reason): return .failed(reason: reason.summary + "。" + reason.hint(command: "claude"))
         }
 
         switch await ClaudeAuthentication.check(run: run, environment: environment, home: home, repoPath: repoPath) {

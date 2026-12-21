@@ -263,12 +263,13 @@ public enum ClaudeCodeStatus: Equatable, Sendable {
     case checking
     case ready(version: String)
     case notInstalled
+    case checkFailed(CLIProbeFailure)
     case notLoggedIn(version: String)
     /// Installed, but `claude auth status` printed nothing this client can read.
     case unreadable(version: String)
 
     public static func evaluate(version: String?, auth: Preflight.AuthStatus?) -> ClaudeCodeStatus {
-        guard let version else { return .notInstalled }
+        guard let version else { return .checkFailed(.unrecognizedVersion) }
         guard let auth else { return .unreadable(version: version) }
         return auth.loggedIn ? .ready(version: version) : .notLoggedIn(version: version)
     }
@@ -278,7 +279,12 @@ public enum ClaudeCodeStatus: Equatable, Sendable {
         environment: [String: String] = ProcessInfo.processInfo.environment,
         home: String = Paths.homeDirectory(), repoPath: String? = nil
     ) async -> ClaudeCodeStatus {
-        guard let version = await Preflight.claudeVersion(run: run) else { return .notInstalled }
+        let version: String
+        switch await CLIVersionCheck.check(binary: "claude", run: run) {
+        case let .available(value): version = value
+        case .failed(.notFound): return .notInstalled
+        case let .failed(reason): return .checkFailed(reason)
+        }
         switch await ClaudeAuthentication.check(run: run, environment: environment, home: home, repoPath: repoPath) {
         case .signedIn, .apiKeyConfigured: return .ready(version: version)
         case .missing: return .notLoggedIn(version: version)
@@ -295,7 +301,8 @@ public enum ClaudeCodeStatus: Equatable, Sendable {
         switch self {
         case .checking: return "检查中…"
         case let .ready(version): return version
-        case .notInstalled: return "未安装"
+        case .notInstalled: return CLIProbeFailure.notFound.summary
+        case let .checkFailed(reason): return reason.summary
         case .notLoggedIn: return "未识别认证配置"
         case .unreadable: return "无法确认登录状态"
         }
@@ -305,7 +312,8 @@ public enum ClaudeCodeStatus: Equatable, Sendable {
     public var fixHint: String? {
         switch self {
         case .checking, .ready: return nil
-        case .notInstalled: return "确认已安装 claude；自定义安装位置可先导入终端 PATH，再点击重新检查"
+        case .notInstalled: return CLIProbeFailure.notFound.hint(command: "claude")
+        case let .checkFailed(reason): return reason.hint(command: "claude")
         case .notLoggedIn: return "终端已配置 API Key／网关时，在本机设置的 Claude Code「配置来源」开启自动复用终端环境，再重新检查；账号登录可运行 claude auth login"
         case .unreadable: return "检查 settings.json 的 env，并在终端运行 claude auth status 查看"
         }
@@ -316,6 +324,7 @@ public enum ClaudeCodeStatus: Equatable, Sendable {
         switch self {
         case .notLoggedIn: return "claude auth login"
         case .unreadable: return "claude auth status"
+        case .checkFailed: return "claude --version"
         case .checking, .ready, .notInstalled: return nil
         }
     }
@@ -327,6 +336,7 @@ public enum ClaudeCodeStatus: Equatable, Sendable {
 public enum CodexStatus: Equatable, Sendable {
     case checking
     case notInstalled
+    case checkFailed(CLIProbeFailure)
     case notLoggedIn(version: String)
     case unreadable(version: String)
     /// Installed and logged in, but nothing answers on the control socket.
@@ -348,9 +358,13 @@ public enum CodexStatus: Equatable, Sendable {
         run: CommandRunner,
         daemonWait: TimeInterval = 5, repoPath: String? = nil
     ) async -> CodexStatus {
-        guard let binary = CodexLocation.binary(environment: environment),
-              let version = await CodexPreflight.version(binary: binary, run: run)
-        else { return .notInstalled }
+        guard let binary = CodexLocation.binary(environment: environment) else { return .notInstalled }
+        let version: String
+        switch await CLIVersionCheck.check(binary: binary, run: run) {
+        case let .available(value): version = value
+        case .failed(.notFound): return .notInstalled
+        case let .failed(reason): return .checkFailed(reason)
+        }
         switch await CodexAuthentication.check(binary: binary, run: run, environment: environment, location: location, repoPath: repoPath) {
         case .signedIn, .apiKeyConfigured: break
         case .missing: return .notLoggedIn(version: version)
@@ -389,7 +403,8 @@ public enum CodexStatus: Equatable, Sendable {
     public var summary: String {
         switch self {
         case .checking: return "检查中…"
-        case .notInstalled: return "未安装"
+        case .notInstalled: return CLIProbeFailure.notFound.summary
+        case let .checkFailed(reason): return reason.summary
         case .notLoggedIn: return "未识别认证配置"
         case .unreadable: return "无法确认状态"
         case .daemonNotRunning: return "后台服务未运行"
@@ -406,7 +421,9 @@ public enum CodexStatus: Equatable, Sendable {
 
     public var fixHint: String? {
         switch self {
-        case .checking, .notInstalled, .ready, .readyWithNotice: return nil
+        case .checking, .ready, .readyWithNotice: return nil
+        case .notInstalled: return CLIProbeFailure.notFound.hint(command: "codex")
+        case let .checkFailed(reason): return reason.hint(command: "codex")
         case .notLoggedIn: return "终端已配置 API Key／网关时，在本机设置的 Codex「配置来源」开启自动复用终端环境；也支持当前 provider 配置或 codex login"
         case .unreadable: return "检查 config.toml、auth.json，并在终端运行 codex login status 和 codex mcp list 查看"
         case let .daemonNotRunning(_, path): return "Codex 派单要通过 app-server 的控制通道 \(path)，它由 codex app-server daemon 提供。MissionGo 自动运行 codex app-server daemon start 后仍然没有连上：在终端运行它查看原因。派单时 MissionGo 也会自动尝试启动；codex app-server daemon bootstrap 可以让它开机常驻。"
@@ -421,6 +438,7 @@ public enum CodexStatus: Equatable, Sendable {
         case .mcpMissing: return CodexPreflight.mcpSetupCommand(serverUrl: serverUrl)
         case .mcpNotLoggedIn: return CodexPreflight.mcpLoginCommand
         case .daemonNotRunning: return CodexPreflight.daemonStartCommand
+        case .checkFailed: return "codex --version"
         case .checking, .notInstalled, .unreadable, .readyWithNotice, .ready: return nil
         }
     }

@@ -173,7 +173,7 @@ final class ClaudeCodeStatusTests: XCTestCase {
     func testEvaluatesInstallAndLogin() {
         let loggedIn = Preflight.AuthStatus(loggedIn: true, authMethod: "oauth", apiProvider: "firstParty")
         let loggedOut = Preflight.AuthStatus(loggedIn: false, authMethod: "none", apiProvider: "firstParty")
-        XCTAssertEqual(ClaudeCodeStatus.evaluate(version: nil, auth: loggedIn), .notInstalled)
+        XCTAssertEqual(ClaudeCodeStatus.evaluate(version: nil, auth: loggedIn), .checkFailed(.unrecognizedVersion))
         XCTAssertEqual(ClaudeCodeStatus.evaluate(version: "2.1.0", auth: loggedIn), .ready(version: "2.1.0"))
         XCTAssertEqual(ClaudeCodeStatus.evaluate(version: "2.1.0", auth: loggedOut), .notLoggedIn(version: "2.1.0"))
         XCTAssertEqual(ClaudeCodeStatus.evaluate(version: "2.1.0", auth: nil), .unreadable(version: "2.1.0"))
@@ -183,7 +183,7 @@ final class ClaudeCodeStatusTests: XCTestCase {
         XCTAssertEqual(ClaudeCodeStatus.notLoggedIn(version: "2.1.0").summary, "未识别认证配置")
         XCTAssertEqual(ClaudeCodeStatus.notLoggedIn(version: "2.1.0").fixHint?.contains("API Key／网关"), true)
         XCTAssertEqual(ClaudeCodeStatus.notLoggedIn(version: "2.1.0").fixCommand, "claude auth login")
-        XCTAssertEqual(ClaudeCodeStatus.notInstalled.summary, "未安装")
+        XCTAssertEqual(ClaudeCodeStatus.notInstalled.summary, "未找到命令")
         XCTAssertNotNil(ClaudeCodeStatus.notInstalled.fixHint)
         XCTAssertNil(ClaudeCodeStatus.notInstalled.fixCommand)
         XCTAssertEqual(ClaudeCodeStatus.ready(version: "2.1.232").summary, "2.1.232")
@@ -199,7 +199,7 @@ final class ClaudeCodeStatusTests: XCTestCase {
             run: fakeClaude(auth: CommandResult(code: 1, stdout: #"{"loggedIn":false,"authMethod":"none"}"#, stderr: "")), environment: [:], home: home
         )
         XCTAssertEqual(loggedOut, .notLoggedIn(version: "2.1.232"))
-        let missing = await ClaudeCodeStatus.check(run: fakeClaude(version: CommandResult(code: -1, stdout: "", stderr: "")), environment: [:], home: home)
+        let missing = await ClaudeCodeStatus.check(run: fakeClaude(version: CommandResult(code: -1, stdout: "", stderr: "", failure: .notFound)), environment: [:], home: home)
         XCTAssertEqual(missing, .notInstalled)
     }
 }

@@ -97,11 +97,11 @@ final class PreflightTests: XCTestCase {
 
     func testReportsAMissingCLI() async throws {
         let (home, repoPath) = try makeTrustedRepo(trusted: true)
-        let run = fakeClaude(version: CommandResult(code: -1, stdout: "", stderr: "not found"))
+        let run = fakeClaude(version: CommandResult(code: -1, stdout: "", stderr: "not found", failure: .notFound))
         guard case let .failed(reason) = await Preflight.check(repoPath: repoPath, run: run, home: home, environment: [:]) else {
             return XCTFail("expected a failure")
         }
-        XCTAssertTrue(reason.contains("claude 命令"), reason)
+        XCTAssertTrue(reason.contains("找不到 claude"), reason)
     }
 
     func testReportsMissingLoginAndApiKey() async throws {

@@ -21,24 +21,26 @@ enum ClaudeModeProbe {
         return AgentModeCapability(mode: mode, state: success ? "available" : rejected ? "unavailable" : "unknown",
             reason: success ? nil : rejected ? "native_mode_rejected" : "native_mode_unconfirmed", model: model)
     }
-    static func fetch(environment: ShellEnvironment, models: [AgentModelOption]) -> [AgentModeCapability]? {
+    static func fetch(environment: ShellEnvironment, models: [AgentModelOption], timeout: TimeInterval = 20) -> [AgentModeCapability]? {
         guard let executable = environment.which("claude") else { return nil }
         let process = Process(); process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = ClaudeModelProbe.arguments
         process.environment = ClaudeProcessEnvironment.unattended(environment.environment)
         let input = Pipe(), output = Pipe()
         process.standardInput = input; process.standardOutput = output; process.standardError = FileHandle.nullDevice
+        let owner = ShortProcess(process, pipes: [input, output])
+        defer { owner.close() }
         do { try process.run() } catch { return nil }
-        defer { try? input.fileHandleForWriting.close(); if process.isRunning { process.terminate() }; DispatchQueue.global().async { process.waitUntilExit() } }
         let descriptor = output.fileHandleForReading.fileDescriptor
-        _ = fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK)
+        let flags = fcntl(descriptor, F_GETFL)
+        guard flags >= 0, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) >= 0 else { return nil }
         var buffer = Data()
-        let deadline = Date().addingTimeInterval(20)
+        let deadline = ProcessInfo.processInfo.systemUptime + timeout
         func call(_ request: [String: Any]) -> [String: Any]? {
             let id = UUID().uuidString
             guard let data = try? JSONSerialization.data(withJSONObject: ["type": "control_request", "request_id": id, "request": request]) else { return nil }
-            do { try input.fileHandleForWriting.write(contentsOf: data + Data([10])) } catch { return nil }
-            while Date() < deadline && buffer.count < 1_000_000 {
+            guard ShortProcess.write(data + Data([10]), to: input.fileHandleForWriting, deadline: deadline) else { return nil }
+            while ProcessInfo.processInfo.systemUptime < deadline && buffer.count < 1_000_000 {
                 while let end = buffer.firstIndex(of: 10) {
                     let line = buffer.prefix(upTo: end); buffer.removeSubrange(...end)
                     if let event = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
@@ -46,11 +48,14 @@ enum ClaudeModeProbe {
                        response["request_id"] as? String == id { return response }
                 }
                 var watched = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
-                if poll(&watched, 1, 100) < 0 { return nil }
+                let ready = poll(&watched, 1, 100)
+                if ready < 0 { if errno == EINTR { continue }; return nil }
+                if ready == 0 { continue }
                 var bytes = [UInt8](repeating: 0, count: 8192)
                 let count = read(descriptor, &bytes, bytes.count)
                 if count > 0 { buffer.append(contentsOf: bytes.prefix(count)) }
                 else if count == 0 { return nil }
+                else if errno != EAGAIN && errno != EINTR { return nil }
             }
             return nil
         }

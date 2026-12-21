@@ -280,9 +280,7 @@ public enum CodexPreflight {
     }
 
     public static func version(binary: String, run: CommandRunner) async -> String? {
-        let result = await run(binary, ["--version"])
-        guard result.code == 0 else { return nil }
-        return Preflight.parseClaudeVersion(result.stdout) ?? Preflight.parseClaudeVersion(result.stderr)
+        await CLIVersionCheck.check(binary: binary, run: run).version
     }
 
     /// Never send probe output: it can contain local paths or credentials.
@@ -380,13 +378,16 @@ public enum CodexPreflight {
         run: CommandRunner,
         daemonWait: TimeInterval = 5
     ) async -> Result {
-        guard let binary = CodexLocation.binary(environment: environment),
-              let version = await version(binary: binary, run: run)
-        else {
-            return .failed(LaunchError(
-                "本机找不到可用的 codex 命令：确认已安装 ChatGPT App 或 Codex CLI。",
-                failureCode: "cli_missing", failureStage: "preflight"
-            ))
+        guard let binary = CodexLocation.binary(environment: environment) else {
+            return .failed(LaunchError(CLIProbeFailure.notFound.hint(command: "codex"),
+                                      failureCode: "cli_missing", failureStage: "preflight"))
+        }
+        let version: String
+        switch await CLIVersionCheck.check(binary: binary, run: run) {
+        case let .available(value): version = value
+        case let .failed(reason):
+            return .failed(LaunchError(reason.summary + "。" + reason.hint(command: "codex"),
+                                      failureCode: reason.failureCode, failureStage: "preflight"))
         }
         switch await CodexAuthentication.check(binary: binary, run: run, environment: environment, location: location, repoPath: repoPath) {
         case .signedIn, .apiKeyConfigured: break
