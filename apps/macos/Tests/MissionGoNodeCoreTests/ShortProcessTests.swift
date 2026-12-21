@@ -56,19 +56,24 @@ final class ShortProcessTests: XCTestCase {
         for _ in 0..<4 { _ = ClaudeModelProbe.fetch(environment: env) }
         try await Task.sleep(nanoseconds: 300_000_000)
         let threads = threadCount(), descriptors = descriptorCount()
-        let started = Date()
         // Well beyond the 64-worker limit observed in the affected client.
-        for _ in 0..<80 {
+        // Bound each probe and check foreground responsiveness throughout.
+        // Aggregate runtime mostly measures Python startup on the CI host.
+        for round in 1...80 {
             XCTAssertNotNil(ClaudeModelProbe.fetch(environment: env, timeout: 2))
             XCTAssertNotNil(ClaudeModeProbe.fetch(environment: env, models: [], timeout: 2))
             XCTAssertNotNil(CodexConfigurationProbe.fetchSync(binary: f.binary, environment: env,
                 location: CodexLocation(codexHome: f.root), timeout: 2))
+            if round.isMultiple(of: 20) { await checkForegroundCommand(env) }
         }
         let pids = try String(contentsOfFile: f.root + "/pids").split(separator: "\n").compactMap { pid_t($0) }
+        XCTAssertEqual(pids.count, 4 + 80 * 3)
         try await waitForExit(pids)
         XCTAssertLessThan(threadCount() - threads, 16, "Probe cleanup must not park a worker per invocation")
         XCTAssertLessThan(descriptorCount() - descriptors, 16, "Probe pipe handles must be closed")
-        XCTAssertLessThan(Date().timeIntervalSince(started), 40)
+    }
+
+    private func checkForegroundCommand(_ env: ShellEnvironment) async {
         let completed = expectation(description: "Foreground checks retain worker capacity")
         Task {
             let check = await Commands.runner(environment: env)("/usr/bin/true", [])
