@@ -380,7 +380,15 @@ export function App() {
   const closeNewSession = () => { newSessionOpenRef.current = false; setNewSessionOpen(false); };
   useOverlay(newSessionOpen && agentConsoleOpen, closeNewSession);
   useBeforeUnloadGuard(Boolean(newSessionDraft?.text.trim() || newSessionDraft?.files.length || newSessionPending));
+  // Show the launch in the conversation pane without inventing a session row.
+  // Keep only unresolved submissions mounted across console/project switches.
+  const [pendingLaunches, setPendingLaunches] = useState<string[]>([]);
+  const [launch, setLaunch] = useState<{ productId: string; sessionId?: string } | null>(null);
+  const launching = Boolean(launch && agentConsoleOpen && !statisticsOpen && launch.productId === selectedProductId);
+  const leaveLaunch = () => setLaunch(null);
+  useOverlay(launching && !launch?.sessionId, leaveLaunch);
   const beginNewSession = () => {
+    leaveLaunch();
     agentConsoleMoreRef.current?.removeAttribute("open");
     if (newSessionDraft) {
       setSelectedProductId(newSessionDraft.config.productId);
@@ -439,7 +447,7 @@ export function App() {
   const [listPaneWidth, setListPaneWidth] = useState(readListPaneWidth);
   const agentConsoleSinglePane = useMediaQuery("(max-width: 520px)");
   const agentConsoleCompact = useMediaQuery("(max-width: 1023px)");
-  const listEntryVisible = agentConsoleOpen && !settings.route && !new URLSearchParams(window.location.search).get("planDocument") && !(agentConsoleSinglePane && (agentConversationOpen || newSessionOpen));
+  const listEntryVisible = agentConsoleOpen && !settings.route && !new URLSearchParams(window.location.search).get("planDocument") && !(agentConsoleSinglePane && (agentConversationOpen || newSessionOpen || launching));
   useSessionListIntent(listEntryVisible);
   const agentConsoleLayout = agentConsoleSinglePane ? "single" : "wide";
 
@@ -599,6 +607,20 @@ export function App() {
     setAgentSessionId(sessionId);
     setAgentConversationOpen(conversation);
   };
+
+  useEffect(() => {
+    if (!launch) return;
+    if (!launching) { setLaunch(null); return; }
+    const id = launch.sessionId;
+    if (!id) return;
+    let current = true;
+    afterOverlaysClose(() => {
+      if (!current) return;
+      setLaunch(null);
+      selectAgentSession(id, true);
+    });
+    return () => { current = false; };
+  }, [launch, launching, agentConsoleSinglePane]);
 
   const closeAgentConversation = () => {
     if (history.state?.[AGENT_CONSOLE_RETURN_ITEM_KEY]) { closeAgentConsole(); return; }
@@ -984,6 +1006,8 @@ export function App() {
   useEffect(() => {
     const accountId = bootstrapQuery.data?.user.id;
     if (accountId && draftAccountId.current && accountId !== draftAccountId.current) {
+      setPendingLaunches([]);
+      setLaunch(null);
       consoleDrafts.clear();
       newSessionSubmission.clear();
       commonCommands?.clear();
@@ -1404,14 +1428,14 @@ export function App() {
   return (
     <SessionSenderContext.Provider value={consoleDrafts.sender}>
     <div className={`app-shell ${selectedItemKey ? "detail-open" : ""} ${agentConsoleOpen ? "agent-console-open" : ""} ${
-      agentConsoleOpen && agentConsoleSinglePane && (agentConversationOpen || newSessionOpen) ? "agent-conversation-open" : ""
+      agentConsoleOpen && agentConsoleSinglePane && (agentConversationOpen || newSessionOpen || launching) ? "agent-conversation-open" : ""
     }`}>
       <header className={`topbar ${agentConsoleOpen ? `agent-console-topbar ${agentConsoleSearchOpen ? "agent-console-searching" : ""}` : ""} ${mobileSearchOpen ? "searching" : ""}`} inert={sidebarIsDrawer && sidebarOpen}>
         {!agentConsoleOpen && <button ref={sidebarTriggerRef} className="icon-button mobile-only" onClick={() => openSidebar()} aria-label={t("openNavigation")}>
           <Menu size={20} />
         </button>}
         {agentConsoleOpen ? (
-          <BackButton className="agent-console-topbar-back" onClick={newSessionOpen ? closeNewSession : closeAgentConsole} label={t("agentConsoleBack")} />
+          <BackButton className="agent-console-topbar-back" onClick={launching ? leaveLaunch : newSessionOpen ? closeNewSession : closeAgentConsole} label={t("agentConsoleBack")} />
         ) : (
           <>
             <Brand compact />
@@ -1442,14 +1466,24 @@ export function App() {
               clearItemPage();
             }}
           />
-        {agentConsoleOpen && selectedProductId && <PendingMergeButton productId={selectedProductId} onSession={async id=>{
-          // A newly created integration session is absent from the old list.
-          // Read a fresh list before navigation; a failed read leaves the
-          // created batch in its dialog and can never repeat creation.
-          await queryClient.cancelQueries({queryKey:["agent-sessions"]});
-          await queryClient.fetchQuery({queryKey:["agent-sessions"],queryFn:()=>api.listAgentSessions(),staleTime:0,retry:false});
-          afterOverlaysClose(()=>selectAgentSession(id,true));
-        }} />}
+        {products.filter(({id}) => pendingLaunches.includes(id) || (agentConsoleOpen && selectedProductId === id)).map(({id: productId}) => (
+          <PendingMergeButton key={`${bootstrapQuery.data?.user.id}:${productId}`} productId={productId}
+            visible={agentConsoleOpen && selectedProductId === productId}
+            launching={launching && launch?.productId === productId}
+            onLaunch={() => {
+              closeNewSession();
+              setPendingLaunches(ids => ids.includes(productId) ? ids : [...ids, productId]);
+              setLaunch({ productId });
+            }}
+            onRelease={() => setPendingLaunches(ids => ids.filter(id => id !== productId))}
+            onResult={id => setLaunch(previous => previous?.productId !== productId ? previous : id ? { productId, sessionId: id } : null)}
+            onSession={async id=>{
+              // Existing batches and history retain their original read-before-open flow.
+              await queryClient.cancelQueries({queryKey:["agent-sessions"]});
+              await queryClient.fetchQuery({queryKey:["agent-sessions"],queryFn:()=>api.listAgentSessions(),staleTime:0,retry:false});
+              afterOverlaysClose(()=>selectAgentSession(id,true));
+            }} />
+        ))}
         </div>
         {products.length > 0 && !agentConsoleOpen && (
           <button
@@ -1800,8 +1834,15 @@ export function App() {
           sessionsRefreshing={agentSessionsQuery.isFetching}
           onRetrySessions={() => void agentSessionsQuery.refetch({ cancelRefetch: false })}
           selectedSessionId={agentSessionId}
-          conversationOpen={agentConversationOpen || newSessionOpen}
-          draftView={newSessionOpen && newSessionDraft ? <NewSessionDraft draft={newSessionDraft}
+          conversationOpen={agentConversationOpen || newSessionOpen || launching}
+          draftView={launching ? <>
+            <header className="agent-console-conversation-head">
+              <BackButton label={t("agentConsoleBack")} onClick={leaveLaunch} />
+            </header>
+            <div role="status" className="agent-console-empty agent-console-empty-conversation">
+              <LoaderCircle className="spin" size={20} /><p>{t("mergeStarting")}</p>
+            </div>
+          </> : newSessionOpen && newSessionDraft ? <NewSessionDraft draft={newSessionDraft}
             projectName={products.find(p => p.id === newSessionDraft.config.productId)?.name ?? ""}
             onChange={setNewSessionDraft} onBack={closeNewSession} onConfigure={() => setNewSessionConfigOpen(true)}
             submission={newSessionSubmission} /> : undefined}
@@ -1809,7 +1850,8 @@ export function App() {
           onBulkModeChange={setAgentConsoleBulkMode}
           onBulkAvailabilityChange={setAgentConsoleBulkAvailable}
           onSelectSession={(id, show) => {
-            if (newSessionOpen) { closeNewSession(); afterOverlaysClose(() => selectAgentSession(id, show)); }
+            if (launching) { leaveLaunch(); afterOverlaysClose(() => selectAgentSession(id, show)); }
+            else if (newSessionOpen) { closeNewSession(); afterOverlaysClose(() => selectAgentSession(id, show)); }
             else selectAgentSession(id, show);
           }}
           onBackToSessions={closeAgentConversation}
