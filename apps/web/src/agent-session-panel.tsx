@@ -73,6 +73,8 @@ export function AgentSessionPanel({ sessionId, productId = "" }: { sessionId: st
   const session = useQuery({
     queryKey: ["agent-session", sessionId],
     queryFn: ({signal}) => api.getAgentSession(sessionId, signal),
+    refetchInterval: query => query.state.data?.status === "unavailable" && query.state.data.turnState?.codexRecovery
+      ? (query.state.data.turnState.codexRecovery === "recovering" ? 2000 : 10000) : false,
     enabled: open,
     // The page-wide SSE subscription invalidates this shared session cache.
   });
@@ -289,7 +291,7 @@ export function AgentSessionPanel({ sessionId, productId = "" }: { sessionId: st
               </div>
               {codexFailed && <AgentSessionFailureNotice status={session.data.status} failure={session.data.failure} legacyError={session.data.lastError} />}
               <AgentHistoryNotice error={session.data.lastError} />
-              {!codexFailed && inlineError && !isHistoryLimited(inlineError) && <AgentSessionError error={inlineError} onRetry={()=>void session.refetch()} />}
+              {!codexFailed && inlineError && !isHistoryLimited(inlineError) && <AgentSessionError session={session.data} error={inlineError} onRetry={()=>void session.refetch()} />}
               {session.data.agentKind === "codex" && writerFailure(command) && command && <AgentWriterRecovery
                 key={`${sessionId}:${command.id}`} session={session.data} command={command}
                 blocked={!canReply || pending || sendBusy || questionPermission}

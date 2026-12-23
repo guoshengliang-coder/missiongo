@@ -3162,7 +3162,9 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     } catch {canApprovePlan=false;}
     if (!unavailableReason && (node.revokedAt || nodeConnectionState(node.lastSeenAt) !== "online")) unavailableReason = "connection_unavailable";
     if (operate && !canApprovePlan) throw new MissionGoError("ai_not_permitted","This account may not approve this implementation plan.",403);
-    const response=agentSessionResponse(loaded);
+    const response={...agentSessionResponse(loaded), recoveryNode: {
+      name:node.nickname ?? node.name, online:!node.revokedAt && nodeConnectionState(node.lastSeenAt)==="online"
+    }};
     const registered=planApprovals.registered(response);
     return { session: { ...response, ...planApprovalEvidence(sessionId,members,registered), attention, canApprovePlan }, unavailableReason, members };
   };
@@ -3206,6 +3208,23 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     if(query.view==="overview") return records.overview(accountId,identities,key=>requireItemPermission(request,key));
     return records.read(accountId,identities,key=>requireItemPermission(request,key),
       {before:integer(query.before),recordId:integer(query.recordId)});
+  });
+
+  app.post("/api/v1/agent-sessions/:sessionId/codex-reconnect", async request => {
+    const {sessionId} = request.params as {sessionId:string};
+    const {session} = planApprovalContext(request, sessionId, true);
+    if (externalSessionStore.has(sessionId)) throw invalidInput("External session.");
+    const {dispatch, account} = loadAuthorizedAgentSession(request, sessionId, true, true);
+    const node = dispatchStore.getNode(account.id, dispatch.nodeId);
+    if (node.revokedAt || nodeConnectionState(node.lastSeenAt)!=="online" || !session.canReply
+        || session.archivedAt || session.managedExecution || session.agentKind !== "codex"
+        || session.status !== "unavailable" || session.turnState?.codexRecovery !== "failed") {
+      throw invalidInput("Codex reconnect is unavailable.");
+    }
+    if (!agentSessionStore.requestReconnect(dispatch.nodeId, session.id)) {
+      throw new MissionGoError("reconnect_pending","A reconnect was recently requested.",429);
+    }
+    return {requested:true};
   });
 
   // Queue a bounded source observation, never a message or a thread/resume.
@@ -4090,6 +4109,8 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       const turnState = {
         ...(typeof body.observedAt === "string" ? { waitingActivityAt } : {}),
         ...(replyReadiness ? {replyReadiness} : {}),
+        ...(typeof body.codexRecovery === "string" && ["recovering","failed","credentials","blocked"].includes(body.codexRecovery)
+          ? {codexRecovery:body.codexRecovery} : {}),
         ...(typeof body.observedAt === "string" ? { observedAt: body.observedAt } : {}),
         ...(typeof body.lastProgressAt === "string" ? { lastProgressAt: body.lastProgressAt } : {}),
         ...(typeof body.turnActive === "boolean" ? { turnActive: body.turnActive } : {}),

@@ -345,28 +345,29 @@ public enum CodexPreflight {
     /// is one, and installs nothing — `daemon bootstrap`, which does install a
     /// launch agent, is left to the operator.
     ///
-    /// Only callers that may already run `codex` call this: a dispatch, or a
-    /// check the operator asked for. Never a heartbeat.
+    /// Dispatch, explicit checks and authorized recovery share this start. Never a heartbeat.
     public static func ensureDaemon(
         binary: String,
         location: CodexLocation,
-        run: CommandRunner,
+        run: @escaping CommandRunner,
         wait: TimeInterval = 5,
         pollInterval: TimeInterval = 0.2
     ) async -> DaemonStart {
-        let path = location.controlSocketPath
-        if CodexLocation.controlChannelIsUp(path) { return .alreadyUp }
-        let result = await run(binary, ["app-server", "daemon", "start"])
-        // The command usually returns once the socket is up, but it is not
-        // documented to, so give the listener a moment either way.
-        let deadline = Date().addingTimeInterval(wait)
-        while true {
-            if CodexLocation.controlChannelIsUp(path) { return .started }
-            if Date() >= deadline { break }
-            try? await Task.sleep(nanoseconds: UInt64(pollInterval * 1_000_000_000))
+        await CodexStarts.shared.join(location.controlSocketPath) {
+            let path = location.controlSocketPath
+            if CodexLocation.controlChannelIsUp(path) { return .alreadyUp }
+            let result = await run(binary, ["app-server", "daemon", "start"])
+            // The command usually returns once the socket is up, but it is not
+            // documented to, so give the listener a moment either way.
+            let deadline = Date().addingTimeInterval(wait)
+            while true {
+                if CodexLocation.controlChannelIsUp(path) { return .started }
+                if Date() >= deadline { break }
+                try? await Task.sleep(nanoseconds: UInt64(pollInterval * 1_000_000_000))
+            }
+            let output = (result.stdout + "\n" + result.stderr).trimmingCharacters(in: .whitespacesAndNewlines)
+            return .failed(output: "退出码 \(result.code)" + (output.isEmpty ? "，没有输出" : "：\(String(output.prefix(500)))"))
         }
-        let output = (result.stdout + "\n" + result.stderr).trimmingCharacters(in: .whitespacesAndNewlines)
-        return .failed(output: "退出码 \(result.code)" + (output.isEmpty ? "，没有输出" : "：\(String(output.prefix(500)))"))
     }
 
     public static func check(
@@ -374,7 +375,7 @@ public enum CodexPreflight {
         environment: ShellEnvironment,
         location: CodexLocation,
         serverUrl: String?,
-        run: CommandRunner,
+        run: @escaping CommandRunner,
         daemonWait: TimeInterval = 5
     ) async -> Result {
         guard let binary = CodexLocation.binary(environment: environment) else {
@@ -468,6 +469,7 @@ public struct CodexLauncher: AgentAdapter {
     /// How long a dispatch waits for a daemon it just started.
     let daemonWait: TimeInterval
     let modelCache: ModelListCache
+    let recovery: @Sendable () async -> CodexRecovery?
     let stopJournal: StopCommandJournal?
     public init(
         environment: ShellEnvironment,
@@ -478,8 +480,10 @@ public struct CodexLauncher: AgentAdapter {
         resources: CodexResourceChecking? = nil,
         daemonWait: TimeInterval = 5,
         modelCacheTTL: TimeInterval = 10 * 60,
+        recovery: @escaping @Sendable () async -> CodexRecovery? = { nil },
         stopJournal: StopCommandJournal? = nil
     ) {
+        self.recovery = recovery
         self.stopJournal = stopJournal
         self.environment = environment
         self.daemonWait = daemonWait
@@ -705,7 +709,17 @@ public struct CodexLauncher: AgentAdapter {
 
     public func synchronize(_ session: NodeAgentSession) async throws -> AgentSessionReport {
         if session.syncPurpose == .observation {
-            let snapshot = try await readSnapshot(session)
+            let snapshot: CodexThreadSnapshot
+            do { snapshot = try await readSnapshot(session) }
+            catch let failure as CodexReadFailure {
+                guard session.externalBindingGeneration == nil, session.managedExecution == nil,
+                      failure.stage == "connect", let recovery = await recovery() else { throw failure }
+                let state = await recovery.check(environment: environment, request: session.reconnectId)
+                guard state != .ready else { throw failure }
+                var report = AgentSessionReport(status: "unavailable", messages: [], error: failure.localizedDescription)
+                report.codexRecovery = state.rawValue
+                return report
+            }
             let observing = snapshot.status == "active" || snapshot.waitingOnApproval || snapshot.waitingOnUserInput
             var approval = session.externalBindingGeneration == nil
                 ? control.existingApprovalSnapshot(socketPath: location.controlSocketPath, threadId: session.sessionRef) : nil
@@ -747,13 +761,20 @@ public struct CodexLauncher: AgentAdapter {
         } catch {
             if session.command?.status == "delivering" { throw error }
             let command = session.command
-            return AgentSessionReport(status: "unavailable", messages: [],
+            var unavailable = AgentSessionReport(status: "unavailable", messages: [],
                 error: CodexSessionFailure.redact(error.localizedDescription),
                 commandId: command?.status == "queued" ? command?.id : nil,
                 commandStatus: command?.status == "queued" ? "failed" : nil,
                 commandError: command?.status == "queued"
                     ? "回复未发送：无法读取原 Codex 会话，请检查 Mac 连接或在来源客户端恢复。" : nil
             ).reportingApproval(approvalSnapshot(session))
+            if session.syncPurpose == .combined, session.externalBindingGeneration == nil,
+               session.managedExecution == nil, let failure = error as? CodexReadFailure,
+               failure.stage == "connect", let recovery = await recovery() {
+                let state = await recovery.check(environment: environment, request: session.reconnectId)
+                if state != .ready { unavailable.codexRecovery = state.rawValue }
+            }
+            return unavailable
         }
         // A completed, idle conversation is a read-only mirror. Subscribing
         // resumes Codex and may persist settings even without a user action.

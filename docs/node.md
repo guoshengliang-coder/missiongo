@@ -38,6 +38,9 @@ Linux 支持（未知工具版本会拒绝，原文件有备份）；然后使�
   `codex app-server daemon bootstrap` 让它开机常驻。**ChatGPT App 开着不算**：App 和它自己的 app-server 走
   stdio，不会创建这个 socket。客户端每次都实际连一次来判断通不通；连不上时，派单和菜单里的「启用 / 重新检查」
   会先自动运行一次 `codex app-server daemon start`（最多等 5 秒），仍连不上才失败，提示里带着该命令的输出。
+  macOS 客户端还会在登录后和运行期间检查已启用的 Codex。确认控制服务缺失且本地认证有效时，
+  同一控制通道最多尝试启动三次，失败后暂停。可在 Web 点击「重新连接」，或在来源 Mac 的「Agent 状态」中重新检查。
+  恢复只重新读取会话，不会强制重启服务、重发回复或继续旧任务。旧节点请在本机重新检查。
   后台心跳不会运行它；`bootstrap` 会安装开机常驻服务，也不会自动运行。
   另外需配置 Codex 账号登录或 API Key／网关认证；`codex login status` 的未登录结果不会否定已识别的当前 provider API Key。
 - **Codex 配好了 missiongo MCP 并已登录**：

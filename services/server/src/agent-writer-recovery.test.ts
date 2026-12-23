@@ -1,4 +1,4 @@
-import {scryptSync} from "node:crypto";
+import {createHash,scryptSync} from "node:crypto";
 import {afterEach, expect, it} from "vitest";
 import {buildApp} from "./app.js";
 import {AgentSessionStore} from "./agent-session-store.js";
@@ -52,4 +52,43 @@ it("source cannot forge the request clock and observations do not create executi
  const requested="2026-11-22T00:00:00Z",checked="2026-11-22T00:00:01Z";
  const next=mergeSessionHealth("idle",{connectionCheckRequestedAt:requested},"idle",{connectionCheckRequestedAt:checked,replyReadiness:{state:"ready",checkedAt:checked}}).turnState;
  expect(next.connectionCheckRequestedAt).toBe(requested);expect(next.replyReadiness?.state).toBe("ready");expect(executionTurnState(next)).toEqual({});
+});
+
+it("routes a bounded reconnect only for a failed source, preserving task state and commands",async()=>{
+ const f=await fixture();
+ const request=()=>f.app.inject({method:"POST",url:`/api/v1/agent-sessions/${f.id}/codex-reconnect`,headers:f.headers,payload:{}});
+ expect((await request()).statusCode).toBe(400);
+ const token="fixture";
+ f.db.prepare("UPDATE nodes SET token_hash=? WHERE id='node'").run(createHash("sha256").update(token).digest("hex"));
+ const source=await f.app.inject({method:"POST",url:`/api/v1/node/agent-sessions/${f.id}/snapshot`,
+   headers:{authorization:`Bearer ${token}`},payload:{status:"unavailable",messages:[],error:"connect",codexRecovery:"failed"}});
+ expect(source.statusCode,source.body).toBeLessThan(300);
+ const detail=await f.app.inject({method:"GET",url:`/api/v1/agent-sessions/${f.id}?history=recent`,headers:f.headers});
+ expect(detail.json()).toMatchObject({recoveryNode:{online:true},turnState:{codexRecovery:"failed"}});
+ f.db.prepare("UPDATE nodes SET last_seen_at=NULL WHERE id='node'").run();
+ expect((await request()).statusCode).toBe(400);
+ f.db.prepare("UPDATE nodes SET last_seen_at=? WHERE id='node'").run(new Date().toISOString());
+ const snapshot=f.sessions.getForAccount("owner",f.id);
+ expect(snapshot.turnState.codexRecovery).toBe("failed");
+ expect(snapshot.turnState.turnActive).toBe(false);
+ const result=await request();
+ expect(result.statusCode,result.body).toBe(200);
+ expect((await request()).statusCode).toBe(429);
+ expect(f.sessions.listForNode("other")).toEqual([]);
+ // The target would fall off the ordinary 100-row page without reconnect priority.
+ f.db.prepare("UPDATE agent_sessions SET updated_at=created_at WHERE id=?").run(f.id);
+ for(let i=0;i<101;i++){
+   const id="other-"+i;
+   f.db.prepare("INSERT INTO dispatches(id,account_id,node_id,agent_kind,mode,status,repo_path,created_at) VALUES (?, 'owner','node','codex','default','launched','synthetic-repo',?)").run(id,new Date().toISOString());
+   f.sessions.createForDispatch({dispatchId:id,nodeId:"node",sessionRef:id});
+ }
+ const poll=async()=> (await f.app.inject({method:"GET",url:"/api/v1/node/agent-sessions",headers:{authorization:"Bearer fixture"}})).json().sessions[0];
+ const first=await poll();
+ expect(first.id).toBe(f.id);
+ expect(first).toHaveProperty("reconnectId");
+ expect(first?.command).toBeUndefined();
+ expect(await poll()).toEqual(first);
+ f.snapshot({turnActive:false});
+ expect(f.sessions.getForAccount("owner",f.id).turnState.codexRecovery).toBeUndefined();
+ expect(f.sessions.listForNode("node")[0]?.command).toBeUndefined();
 });

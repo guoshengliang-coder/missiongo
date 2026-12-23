@@ -599,6 +599,7 @@ public struct NodeControlChange: Decodable, Sendable {
 }
 
 public struct NodeAgentSession: Codable, Equatable, Sendable {
+    public var reconnectId: String?
     // Local dispatch policy, deliberately excluded from the wire contract.
     public var syncPurpose: SessionSyncPurpose = .combined
     public var hasControlWork: Bool {
@@ -617,6 +618,7 @@ public struct NodeAgentSession: Codable, Equatable, Sendable {
             desiredSettings: purpose == .observation ? nil : desiredSettings,
             appliedSettingsRevision: appliedSettingsRevision,
             externalBindingGeneration: externalBindingGeneration, externalAutoConnect: externalAutoConnect)
+        copy.reconnectId = reconnectId
         copy.syncPurpose = purpose
         return copy
     }
@@ -703,12 +705,13 @@ public struct NodeAgentSession: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, dispatchId, agentKind, sessionRef, status, lifecycle, occupiesExecutionSlot, command, archiveInSource
+        case reconnectId, id, dispatchId, agentKind, sessionRef, status, lifecycle, occupiesExecutionSlot, command, archiveInSource
         case restoreInSource, desiredSettings, appliedSettingsRevision, managedExecution, approvalDecision, approvalRetry, approvalReviewMode, externalBindingGeneration, externalAutoConnect
     }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        reconnectId = try values.decodeIfPresent(String.self, forKey: .reconnectId)
         managedExecution = try values.decodeIfPresent(ManagedSessionBinding.self, forKey: .managedExecution)
         externalBindingGeneration = try values.decodeIfPresent(Int.self, forKey: .externalBindingGeneration)
         externalAutoConnect = try values.decodeIfPresent(Bool.self, forKey: .externalAutoConnect) ?? false
@@ -849,6 +852,7 @@ public struct AgentSessionMessage: Codable, Equatable, Sendable {
 }
 
 public struct AgentSessionReport: Codable, Equatable, Sendable {
+    public var codexRecovery: String?
     public var replyReadiness: CodexReplyReadiness?
     public func reportingReplyReadiness(_ readiness: CodexReplyReadiness) -> AgentSessionReport {
         var copy = self; copy.replyReadiness = readiness; return copy
@@ -867,7 +871,7 @@ public struct AgentSessionReport: Codable, Equatable, Sendable {
     public let stopConfirmed: Bool?
     public private(set) var history: AgentHistoryMetadata?
     public let status: String
-    public let messages: [AgentSessionMessage]
+    public private(set) var messages: [AgentSessionMessage]
     public private(set) var activities: [AgentSessionActivity]
     public let turnActive: Bool?
     public private(set) var waitingForInput: Bool?
@@ -1037,17 +1041,9 @@ public struct AgentSessionReport: Codable, Equatable, Sendable {
     /// The same report mirroring only `messages`, used when the upload budget
     /// forces the oldest history out (AND-181).
     public func replacingMessages(_ messages: [AgentSessionMessage]) -> AgentSessionReport {
-        AgentSessionReport(
-            status: status, stopConfirmed: stopConfirmed, observedAt: observedAt, lastProgressAt: lastProgressAt, progressRevision: progressRevision, replyReadiness: replyReadiness, messages: messages, activities: activities, error: error, failure: failure,
-            commandId: commandId, commandStatus: commandStatus, commandError: commandError,
-            sourceArchived: sourceArchived, sourceArchiveError: sourceArchiveError, sourceRestored: sourceRestored,
-            sessionUrl: sessionUrl, clearSessionUrl: clearSessionUrl, activityAt: activityAt,
-            mode: mode, settingsSupport: settingsSupport, model: model, effort: effort, modelEndpoint: modelEndpoint, settingsRevision: settingsRevision, settingsError: settingsError,
-            turnActive: turnActive, waitingForInput: waitingForInput, turnStartedAt: turnStartedAt,
-            lastOutputAt: lastOutputAt, thinkingStartedAt: thinkingStartedAt, thinkingTokens: thinkingTokens,
-            thinkingDurationSeconds: thinkingDurationSeconds,
-            approval: approval, approvalRetryId: approvalRetryId, approvalRetryStatus: approvalRetryStatus, approvalRetryError: approvalRetryError
-        ).reportingHistory(history).reportingDevelopmentReviews(developmentReviews, required: developmentReviewRequired, activeTaskId: developmentReviewTaskId, ledgerRevision: developmentReviewRevision)
+        var copy = self
+        copy.messages = messages
+        return copy
     }
 
     public func reportingTurn(_ state: ClaudeHostState) -> AgentSessionReport {
