@@ -682,6 +682,28 @@ export class AgentSessionStore {
   // A short-lived hint for the original listener, never an input command.
   private readonly reconnects = new Map<string, {sessionId:string; id:string; until:number}>();
 
+  // The bounded mirror poll cannot establish idleness: check the entire node.
+  // Even an idle mirror needs two independent native empty-list proofs.
+  codexRestartIdle(nodeId: string): boolean {
+    const busy = this.database.connection.prepare(`
+      SELECT 1 FROM dispatches WHERE node_id=? AND agent_kind='codex' AND status IN ('queued','delivered')
+      UNION ALL SELECT 1 FROM managed_execution_intents WHERE node_id=? AND ownership_held=1
+      UNION ALL SELECT 1 FROM external_agent_sessions WHERE native_node_id=? AND agent_kind='codex' AND archived_at IS NULL
+      UNION ALL SELECT 1 FROM agent_sessions s WHERE s.node_id=? AND s.agent_kind='codex' AND (
+        (s.archived_at IS NULL AND (
+          s.status NOT IN ('idle','unavailable','failed','suspended')
+          OR json_extract(s.turn_state_json,'$.turnActive') IS NOT 0
+          OR json_extract(s.turn_state_json,'$.waitingForInput')=1
+          OR s.agent_session_ref LIKE 'pending:%'))
+        OR EXISTS (SELECT 1 FROM agent_session_commands c WHERE c.session_id=s.id
+          AND c.status IN ('queued','delivering','delivery_unknown'))
+        OR EXISTS (SELECT 1 FROM agent_session_approvals a WHERE a.session_id=s.id
+          AND (a.status IN ('pending','reconnecting','unavailable','inProgress')
+            OR a.retry_status IN ('queued','delivering','delivered')))
+      ) LIMIT 1`).get(nodeId,nodeId,nodeId,nodeId);
+    return !busy;
+  }
+
   requestReconnect(nodeId:string, sessionId:string) {
     const now = Date.now();
     for (const [key, value] of this.reconnects) if (value.until <= now) this.reconnects.delete(key);
@@ -1669,7 +1691,7 @@ export class AgentSessionStore {
       const reconnect = hint && priority === row.id
         && !revoked && !managed && !row.archived_at && row.status === "unavailable"
         && row.agent_kind === "codex" && !this.itemsCompleted(row.id)
-        && JSON.parse(row.turn_state_json).codexRecovery === "failed";
+        && ["failed","unresponsive","session"].includes(JSON.parse(row.turn_state_json).codexRecovery);
       return {
         ...(reconnect ? {reconnectId:hint.id} : {}),
         id: row.id,

@@ -353,7 +353,9 @@ public enum CodexPreflight {
         wait: TimeInterval = 5,
         pollInterval: TimeInterval = 0.2
     ) async -> DaemonStart {
-        await CodexStarts.shared.join(location.controlSocketPath) {
+        let leave = await CodexActivity.enter(location.controlSocketPath)
+        defer { leave() }
+        return await CodexStarts.shared.join(location.controlSocketPath) {
             let path = location.controlSocketPath
             if CodexLocation.controlChannelIsUp(path) { return .alreadyUp }
             let result = await run(binary, ["app-server", "daemon", "start"])
@@ -533,6 +535,8 @@ public struct CodexLauncher: AgentAdapter {
     }
 
     public func launch(_ job: DispatchJob) async throws -> LaunchResult {
+        let leave = await CodexActivity.enter(location.controlSocketPath)
+        defer { leave() }
         guard let settings = CodexModes.threadSettings(for: job.mode) else {
             throw LaunchError("不支持的 Codex 模式：\(JSONValues.quote(job.mode))")
         }
@@ -629,6 +633,8 @@ public struct CodexLauncher: AgentAdapter {
     }
 
     public func launchManaged(_ job: ManagedExecutionJob) async throws -> ManagedRuntimeReceipt {
+        let leave = await CodexActivity.enter(location.controlSocketPath)
+        defer { leave() }
         try job.validate()
         guard job.enabled, !job.intent.stopRequested, job.intent.state == "starting" else {
             throw LaunchError("Managed execution has no permission to start.")
@@ -653,6 +659,8 @@ public struct CodexLauncher: AgentAdapter {
     }
 
     public func startManagedTurn(_ job: ManagedExecutionJob, receipt: ManagedRuntimeReceipt) async throws {
+        let leave = await CodexActivity.enter(location.controlSocketPath)
+        defer { leave() }
         try job.validate()
         let policy = try ManagedExecutionPolicy(role: job.intent.binding.role)
         try await control.sendMessage(socketPath: location.controlSocketPath, threadId: receipt.sessionRef,
@@ -671,7 +679,16 @@ public struct CodexLauncher: AgentAdapter {
         if session.managedExecution != nil {
             return try await control.readManagedThread(socketPath: location.controlSocketPath, threadId: session.sessionRef)
         }
-        return try await control.readThread(socketPath: location.controlSocketPath, threadId: session.sessionRef)
+        do {
+            let snapshot = try await control.readThread(socketPath: location.controlSocketPath, threadId: session.sessionRef)
+            await recovery()?.observed(path: location.controlSocketPath, session: session.id)
+            return snapshot
+        } catch {
+            if !(error is CodexReadFailure) {
+                await recovery()?.interrupted(path: location.controlSocketPath, session: session.id)
+            }
+            throw error
+        }
     }
 
     private func approvalSnapshot(_ session: NodeAgentSession, observing: Bool = false) -> CodexApprovalSnapshot? {
@@ -708,14 +725,20 @@ public struct CodexLauncher: AgentAdapter {
     }
 
     public func synchronize(_ session: NodeAgentSession) async throws -> AgentSessionReport {
+        let leave = await CodexActivity.enter(location.controlSocketPath, mutation: session.hasControlWork)
+        defer { leave() }
         if session.syncPurpose == .observation {
             let snapshot: CodexThreadSnapshot
             do { snapshot = try await readSnapshot(session) }
             catch let failure as CodexReadFailure {
                 guard session.externalBindingGeneration == nil, session.managedExecution == nil,
-                      failure.stage == "connect", let recovery = await recovery() else { throw failure }
-                let state = await recovery.check(environment: environment, request: session.reconnectId)
-                guard state != .ready else { throw failure }
+                      let recovery = await recovery() else { throw failure }
+                let state = await recovery.failedRead(environment: environment, session: session.id, request: session.reconnectId)
+                if state == .session, let status = try? await control.readThreadStatus(
+                    socketPath: location.controlSocketPath, threadId: session.sessionRef) {
+                    return AgentSessionReport(status: status.status, messages: [], activityAt: status.activityAt,
+                        turnActive: status.status == "active").reportingHistoryLimit()
+                }
                 var report = AgentSessionReport(status: "unavailable", messages: [], error: failure.localizedDescription)
                 report.codexRecovery = state.rawValue
                 return report
@@ -769,9 +792,9 @@ public struct CodexLauncher: AgentAdapter {
                     ? "回复未发送：无法读取原 Codex 会话，请检查 Mac 连接或在来源客户端恢复。" : nil
             ).reportingApproval(approvalSnapshot(session))
             if session.syncPurpose == .combined, session.externalBindingGeneration == nil,
-               session.managedExecution == nil, let failure = error as? CodexReadFailure,
-               failure.stage == "connect", let recovery = await recovery() {
-                let state = await recovery.check(environment: environment, request: session.reconnectId)
+               session.managedExecution == nil, error is CodexReadFailure,
+               let recovery = await recovery() {
+                let state = await recovery.failedRead(environment: environment, session: session.id, request: session.reconnectId)
                 if state != .ready { unavailable.codexRecovery = state.rawValue }
             }
             return unavailable

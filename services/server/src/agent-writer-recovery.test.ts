@@ -92,3 +92,20 @@ it("routes a bounded reconnect only for a failed source, preserving task state a
  expect(f.sessions.getForAccount("owner",f.id).turnState.codexRecovery).toBeUndefined();
  expect(f.sessions.listForNode("node")[0]?.command).toBeUndefined();
 });
+
+it("only the authenticated node can check idleness and unknown work blocks recovery",async()=>{
+ const f=await fixture();
+ const url="/api/v1/node/codex-restart-idle";
+ expect((await f.app.inject({method:"GET",url,headers:f.headers})).statusCode).toBeGreaterThanOrEqual(400);
+ f.db.prepare("UPDATE nodes SET token_hash=? WHERE id='node'").run(createHash("sha256").update("fixture").digest("hex"));
+ const idle=async()=> (await f.app.inject({method:"GET",url,headers:{authorization:"Bearer fixture"}})).json().idle;
+ expect(await idle()).toBe(true);
+ f.db.prepare("UPDATE agent_sessions SET status='unavailable', turn_state_json='{}'").run();
+ expect(await idle()).toBe(false);
+ f.snapshot({turnActive:true});
+ expect(await idle()).toBe(false);
+ f.snapshot({turnActive:false});
+ expect(await idle()).toBe(true);
+ f.db.prepare("UPDATE dispatches SET status='delivered'").run();
+ expect(await idle()).toBe(false);
+});

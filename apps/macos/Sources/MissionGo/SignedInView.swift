@@ -275,7 +275,12 @@ private struct AgentStatusSection: View {
                                 Circle().fill(ready ? MenuPalette.action : (state == nil ? Color.gray : Color.orange))
                                     .frame(width: 6, height: 6)
                                 if agent == .codex, state?.version != nil, !checking, !ready {
-                                    Text(model.codexConnection == .recovering ? "恢复连接中" : model.codexConnection == nil ? "检查中" : "连接需处理")
+                                    switch model.codexConnection {
+                                    case .recovering: Text("恢复连接中")
+                                    case nil, .checking: Text("检查中")
+                                    case .unresponsive: Text("服务无响应")
+                                    default: Text("连接需处理")
+                                    }
                                 } else {
                                     Text(checking ? "检查中" : ready ? "就绪" : state == nil ? "未启用" : "需处理")
                                 }

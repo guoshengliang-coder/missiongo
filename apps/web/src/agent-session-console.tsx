@@ -453,7 +453,7 @@ export function AgentSessionConsole({
       );
     },
     refetchInterval: query => query.state.data?.status === "unavailable" && query.state.data.turnState?.codexRecovery
-      ? (query.state.data.turnState.codexRecovery === "recovering" ? 2000 : 10000) : false,
+      ? (["recovering","checking"].includes(query.state.data.turnState.codexRecovery) ? 2000 : 10000) : false,
     enabled: Boolean(linked?.agentSessionId) && documentVisible,
     retry: (failures, error) => !isSessionAccessError(error) && failures < 1,
     ...(latchedError ? { staleTime: 0 } : {}),

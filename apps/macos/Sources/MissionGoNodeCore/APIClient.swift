@@ -1879,6 +1879,14 @@ public struct APIClient: Sendable {
         return uploadable
     }
 
+    func codexRestartIdle() async throws -> Bool {
+        struct Reply: Decodable { let idle: Bool }
+        let response = try await send("GET", "/api/v1/node/codex-restart-idle", body: Optional<String>.none, bearer: try nodeToken())
+        try requireSuccess(response, operation: "核对 Codex 空闲状态")
+        let reply: Reply = try decode(response, operation: "核对 Codex 空闲状态")
+        return reply.idle
+    }
+
     public func me() async throws -> NodeProfile {
         let response = try await send("GET", "/api/v1/node/me", body: Optional<String>.none, bearer: try nodeToken())
         try requireSuccess(response, operation: "读取本机信息")

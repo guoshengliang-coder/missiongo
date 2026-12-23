@@ -25,9 +25,10 @@ function CodexConnectionNotice({session,error,onRetry}:{session:AgentSession;err
     const timer=setTimeout(()=>setStatus("idle"),15000);
     return ()=>clearTimeout(timer);
   },[status]);
-  const canRetry=state==="failed" && session.recoveryNode?.online && session.canReply && !session.archivedAt && !session.managedExecution;
+  const canRetry=["failed","session","unresponsive"].includes(state ?? "") && session.recoveryNode?.online && session.canReply && !session.archivedAt && !session.managedExecution;
   const message=offline ? "codexOffline" : state==="recovering" ? "codexRestoring" : state==="credentials" ? "codexCredentials"
-    : status==="waiting" ? "codexRequested" : status==="failed" ? "codexRetryFailed" : "codexUnavailable";
+    : state==="checking" ? "codexChecking" : status==="waiting" ? "codexRequested" : status==="failed" ? "codexRetryFailed"
+    : state==="unresponsive" ? "codexUnresponsive" : state==="session" ? "codexSessionSlow" : "codexUnavailable";
   return <div className="inline-error"><p role="status">{t(message,{node})}</p>
     {canRetry && <button type="button" className="secondary-button" disabled={status==="waiting"} onClick={async()=>{
       setStatus("waiting");

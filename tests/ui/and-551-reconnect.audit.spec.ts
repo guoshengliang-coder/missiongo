@@ -10,6 +10,7 @@ for (const phone of [false, true]) {
     const id = "sync-recovery";
     const stamp = new Date().toISOString();
     let attempts = 0;
+    let condition = "checking";
     let mode: "legacy" | "offline" | "online" = "legacy";
     let recovered = false;
     const sent: string[] = [];
@@ -30,7 +31,7 @@ for (const phone of [false, true]) {
         canReply: true, canStop: false, canRetry: false, canArchive: true, settings: {}, unread: false,
         attention: { state: "not_needed" }, needsAttention: false, waitingForReply: false, recoveryNode:{name:"Fixture",online:mode!=="offline"},
         ...(recovered ? {} : { lastError: mode==="legacy" ? "Codex 会话同步失败（控制通道连接失败）" : "stage=connect" }) };
-      const detail = { ...common, messages: [{ id: "history", sourceId: "history", role: "agent", text: "此前的会话记录仍然保留。", occurredAt: stamp }], turnState: recovered || mode==="legacy" ? {} : {codexRecovery: attempts ? "recovering" : "failed"} };
+      const detail = { ...common, messages: [{ id: "history", sourceId: "history", role: "agent", text: "此前的会话记录仍然保留。", occurredAt: stamp }], turnState: recovered || mode==="legacy" ? {} : {codexRecovery: attempts ? "recovering" : condition} };
       await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(path === "/api/v1/agent-sessions" ? { sessions: [common] } : detail) });
     });
     await page.goto(`/?product=${fixture.productId}&console=agent&session=${id}`);
@@ -42,6 +43,14 @@ for (const phone of [false, true]) {
     await expect(page.getByRole("button",{name:"重新连接",exact:true})).toHaveCount(0);
     mode="online";
     await page.reload();
+    await expect(page.getByText(/正在检查 Fixture/)).toBeVisible();
+    await expect(page.getByRole("button",{name:"重新连接",exact:true})).toHaveCount(0);
+    condition="session";
+    await page.reload();
+    await expect(page.getByText(/Fixture 上的 Codex 已响应/)).toBeVisible();
+    condition="unresponsive";
+    await page.reload();
+    await expect(page.getByText(/Fixture 上的 Codex 响应异常/)).toBeVisible();
     await expect(page.getByText("stage=connect",{exact:true}).first()).toBeHidden();
     await page.getByRole("button",{name:"重新连接",exact:true}).click();
     await expect(page.getByText(/正在恢复 Fixture/)).toBeVisible();

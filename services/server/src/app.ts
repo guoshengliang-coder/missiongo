@@ -3218,7 +3218,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     const node = dispatchStore.getNode(account.id, dispatch.nodeId);
     if (node.revokedAt || nodeConnectionState(node.lastSeenAt)!=="online" || !session.canReply
         || session.archivedAt || session.managedExecution || session.agentKind !== "codex"
-        || session.status !== "unavailable" || session.turnState?.codexRecovery !== "failed") {
+        || session.status !== "unavailable" || !["failed","unresponsive","session"].includes(session.turnState?.codexRecovery ?? "")) {
       throw invalidInput("Codex reconnect is unavailable.");
     }
     if (!agentSessionStore.requestReconnect(dispatch.nodeId, session.id)) {
@@ -3958,6 +3958,12 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     } finally { request.raw.socket.removeListener("close", disconnected); }
   });
 
+  app.get("/api/v1/node/codex-restart-idle", async (request, reply) => {
+    const node = requireNode(request);
+    reply.header("Cache-Control", "no-store");
+    return {idle: agentSessionStore.codexRestartIdle(node.nodeId)};
+  });
+
   app.get("/api/v1/node/agent-sessions", async (request) => {
     const node = requireNode(request);
     const interruptsOnly = (request.query as { interruptsOnly?: string }).interruptsOnly === "1";
@@ -4109,7 +4115,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       const turnState = {
         ...(typeof body.observedAt === "string" ? { waitingActivityAt } : {}),
         ...(replyReadiness ? {replyReadiness} : {}),
-        ...(typeof body.codexRecovery === "string" && ["recovering","failed","credentials","blocked"].includes(body.codexRecovery)
+        ...(typeof body.codexRecovery === "string" && ["recovering","failed","credentials","blocked","checking","unresponsive","session"].includes(body.codexRecovery)
           ? {codexRecovery:body.codexRecovery} : {}),
         ...(typeof body.observedAt === "string" ? { observedAt: body.observedAt } : {}),
         ...(typeof body.lastProgressAt === "string" ? { lastProgressAt: body.lastProgressAt } : {}),

@@ -3419,3 +3419,149 @@ final class CodexRecoveryTests: XCTestCase {
         XCTAssertEqual(daemon.starts.current, 0)
     }
 }
+
+final class CodexRuntimeHealthTests: XCTestCase {
+    func testBoundedHistoryTimeoutKeepsReadStageAndBytes() async throws {
+        let server = try FakeAppServer { message in
+            guard let id = message["id"], message["method"] as? String != "thread/read" else { return [] }
+            return [["jsonrpc": "2.0", "id": id, "result": ["data": []]]]
+        }
+        do {
+            _ = try await CodexAppServerControl(readTimeout: 0.1).readThread(socketPath: server.path, threadId: "private-id")
+            XCTFail("Expected bounded history timeout")
+        } catch let failure as CodexReadFailure {
+            XCTAssertEqual(failure.stage, "thread/read")
+            XCTAssertTrue(failure.includesHistory)
+            XCTAssertGreaterThan(failure.receivedBytes, 0)
+            XCTAssertFalse(failure.localizedDescription.contains("private-id"))
+        }
+        server.waitUntilDone()
+    }
+
+    func testReadOnlyProbeDistinguishesMissingResponseAndPartialList() async throws {
+        for scenario in ["silent", "timeout", "partial", "busy", "empty"] {
+            let server = try FakeAppServer { message in
+                guard let id = message["id"], scenario != "silent" else { return [] }
+                let method = message["method"] as? String
+                if method == "thread/list", scenario == "timeout" { return [] }
+                var result: [String: Any] = ["data": scenario == "busy" ? ["thread"] : []]
+                if scenario == "partial" { result["nextCursor"] = "more" }
+                return [["jsonrpc": "2.0", "id": id, "result": result]]
+            }
+            let answer = await CodexRuntimeChecks.query(server.path, loaded: scenario != "timeout", timeout: 0.1)
+            XCTAssertEqual(answer, scenario == "empty" ? .responsive : scenario == "timeout" ? .timeout : .unknown)
+            server.waitUntilDone()
+            XCTAssertFalse(server.methods.contains("thread/resume"))
+        }
+    }
+
+    func testOnlyConfirmedIdleMayRestartAndRecheck() async {
+        for scenario in ["healthy", "unknown", "busy", "secondBusy", "changed", "revoked", "unauthorized",
+                         "nativeDuringHTTP", "raced", "manual", "recovered", "spent", "restartFailed", "idle"] {
+            let path = UUID().uuidString
+            let nativeLoaded = Locked(false)
+            let probes = Locked(0), lists = Locked(0), restarts = Locked(0)
+            let checks = CodexRuntimeChecks(probe: {
+                probes.withLock { $0 += 1 }
+                if scenario == "unknown" { return .unknown }
+                return scenario == "healthy" || (scenario == "recovered" && probes.current == 2) || probes.current > 2
+                    ? .responsive : .timeout
+            }, nodeIdle: {
+                if scenario == "nativeDuringHTTP" && lists.current == 1 { nativeLoaded.withLock { $0 = true } }
+                return true
+            }, idle: {
+                if nativeLoaded.current { return false }
+                lists.withLock { $0 += 1 }
+                if scenario == "raced" {
+                    let leave = await CodexActivity.enter(path)
+                    leave()
+                }
+                return scenario != "busy" && !(scenario == "secondBusy" && lists.current == 2)
+            }, identity: {
+                scenario == "changed" && lists.current == 2 ? "other" : "original"
+            }, authorized: { scenario != "unauthorized" }, restart: {
+                restarts.withLock { $0 += 1 }
+                return scenario != "restartFailed"
+            })
+            let result = await checks.diagnose(path: path, mayRestart: scenario != "manual",
+                current: { scenario != "revoked" || lists.current < 2 }, consume: { scenario != "spent" })
+            XCTAssertEqual(restarts.current, ["idle", "restartFailed"].contains(scenario) ? 1 : 0, scenario)
+            if scenario == "idle" {
+                XCTAssertEqual(lists.current, 2)
+                XCTAssertEqual(probes.current, 3)
+                XCTAssertEqual(result, .recovering)
+            }
+            XCTAssertFalse(CodexActivity.restarting(path))
+        }
+    }
+}
+
+extension CodexRecoveryTests {
+    func testBusinessErrorBreaksStreakAndListenerFlapPreservesBudget() async throws {
+        let (access, environment, path) = try fixture()
+        let server = try FakeAppServer(path: path, connections: 6) { _ in [] }
+        let recovery = CodexRecovery(access: access)
+        authenticate(recovery)
+        let probes = Locked(0), restarts = Locked(0)
+        let checks = CodexRuntimeChecks(probe: {
+            probes.withLock { $0 += 1 }
+            return .timeout
+        }, nodeIdle: { true }, idle: { true }, identity: { "owner" }, authorized: { true }, restart: {
+            restarts.withLock { $0 += 1 }
+            return false
+        })
+        func fail(_ delay: Double = 0) async {
+            _ = await recovery.failedRead(environment: environment, session: "one", request: nil,
+                                          checks: checks, now: Date().addingTimeInterval(delay))
+        }
+        await fail()
+        await recovery.interrupted(path: path, session: "one")
+        await fail()
+        try await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(probes.current, 0)
+        await fail()
+        for _ in 0..<100 where restarts.current == 0 { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(restarts.current, 1)
+        let fm = FileManager.default
+        try fm.moveItem(atPath: path, toPath: path + ".old")
+        try Data().write(to: URL(fileURLWithPath: path))
+        let blocked = await recovery.check(environment: environment)
+        XCTAssertEqual(blocked, .blocked)
+        try fm.removeItem(atPath: path)
+        try fm.moveItem(atPath: path + ".old", toPath: path)
+        await fail()
+        await fail()
+        await fail(31)
+        for _ in 0..<100 where probes.current < 3 { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(probes.current, 3)
+        XCTAssertEqual(restarts.current, 1)
+        server.waitUntilDone()
+    }
+
+    func testIndependentCyclesAndNewerSuccessInvalidateOldProbe() async throws {
+        let (access, environment, path) = try fixture()
+        let server = try FakeAppServer(path: path, connections: 4) { _ in [] }
+        let recovery = CodexRecovery(access: access)
+        authenticate(recovery)
+        let probes = Locked(0)
+        let checks = CodexRuntimeChecks(probe: {
+            probes.withLock { $0 += 1 }
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            return .timeout
+        }, nodeIdle: { true }, idle: { true }, identity: { "owner" }, authorized: { true }, restart: {
+            XCTFail("stale probe restarted a service")
+            return false
+        })
+        for id in ["one", "two"] {
+            _ = await recovery.failedRead(environment: environment, session: id, request: nil, checks: checks)
+        }
+        XCTAssertEqual(probes.current, 0)
+        _ = await recovery.failedRead(environment: environment, session: "one", request: nil, checks: checks)
+        await recovery.observed(path: path, session: "two")
+        try await Task.sleep(nanoseconds: 140_000_000)
+        let state = await recovery.failedRead(environment: environment, session: "one", request: nil, checks: checks)
+        XCTAssertEqual(state, .session)
+        XCTAssertEqual(probes.current, 1)
+        server.waitUntilDone()
+    }
+}

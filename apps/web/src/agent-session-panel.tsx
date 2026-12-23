@@ -74,7 +74,7 @@ export function AgentSessionPanel({ sessionId, productId = "" }: { sessionId: st
     queryKey: ["agent-session", sessionId],
     queryFn: ({signal}) => api.getAgentSession(sessionId, signal),
     refetchInterval: query => query.state.data?.status === "unavailable" && query.state.data.turnState?.codexRecovery
-      ? (query.state.data.turnState.codexRecovery === "recovering" ? 2000 : 10000) : false,
+      ? (["recovering","checking"].includes(query.state.data.turnState.codexRecovery) ? 2000 : 10000) : false,
     enabled: open,
     // The page-wide SSE subscription invalidates this shared session cache.
   });

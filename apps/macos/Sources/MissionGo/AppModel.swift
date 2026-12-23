@@ -589,7 +589,7 @@ final class AppModel: ObservableObject {
         let access = integrations
         let codexEnvironment = clientEnvironments[.codex] ?? environment
         let codexHome = CodexLocation(environment: codexEnvironment).codexHome
-        let recovery = CodexRecovery(access: access)
+        let recovery = CodexRecovery(access: access, api: APIClient(serverUrl: credential.serverUrl, token: credential.token))
         self.recovery = recovery
         connectionTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -601,7 +601,7 @@ final class AppModel: ObservableObject {
                 let state = await recovery.check(environment: codexEnvironment)
                 guard self?.loopGeneration == generation else { return }
                 self?.codexConnection = state
-                try? await Task.sleep(nanoseconds: state == .recovering ? 1_000_000_000 : 10_000_000_000)
+                try? await Task.sleep(nanoseconds: state == .recovering || state == .checking ? 1_000_000_000 : 10_000_000_000)
             }
         }
         let claudeConfigDirectory = clientEnvironments[.claudeCode]?.environment["CLAUDE_CONFIG_DIR"]
