@@ -71,6 +71,10 @@ test.describe("AND-476 click help and integration defaults",()=>{
     await dialog.getByRole("button",{name:"开始处理",exact:true}).click();await expect(dialog.getByRole("alert")).toBeVisible();
     await dialog.getByRole("button",{name:"重试原批次",exact:true}).click();
     await expect.poll(()=>bodies.length).toBe(2);expect(bodies[0]).toEqual(bodies[1]);expect(bodies[0]).toMatchObject({saveAsDefault:true,publish:false});
+    // Receiving the POST precedes the 503 response and the return from the
+    // conversation pane. Reload only once the retry dialog is interactive.
+    await expect(dialog.getByRole("alert")).toBeVisible();
+    await expect(dialog.getByRole("button",{name:"重试原批次",exact:true})).toBeEnabled();
     active=true;empty=false;await page.reload();await page.getByRole("button",{name:"待集成 7",exact:true}).click();
     await expect(dialog.locator(".merge-active-notice")).toBeVisible();await expect(dialog.locator(".merge-row")).toHaveCount(8);
     await dialog.getByRole("button",{name:"全选可选内容"}).click();await expect(dialog.getByRole("button",{name:"下一步：配置 Agent"})).toBeDisabled();
