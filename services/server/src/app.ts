@@ -2131,6 +2131,20 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     return reply.status(201).send({ ...account, permissions: accountStore.listPermissions(account.id) });
   });
 
+  app.put("/api/v1/accounts/:accountId/role", async (request) => {
+    const actor = requireAccount(request);
+    const { accountId } = request.params as { accountId: string };
+    if (actor.role !== "admin" || actor.id === accountId) throw notFound("Account");
+    const body = objectBody(request.body);
+    const role = enumField(body, "role", ["admin", "member"] as const)!;
+    const account = accountStore.changeSystemRole(accountId, role, {
+      email: stringField(body, "expectedEmail")!,
+      updatedAt: stringField(body, "expectedUpdatedAt")!,
+      aiScope: enumField(body, "expectedAiScope", ["all", "selected", "none"] as const)!,
+    });
+    return { role: account.role };
+  });
+
   app.patch("/api/v1/accounts/:accountId", async (request) => {
     requireAdmin(request);
     const { accountId } = request.params as { accountId: string };
