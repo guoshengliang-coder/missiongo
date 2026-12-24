@@ -235,7 +235,7 @@ private struct AgentStatusSection: View {
     private var readyCount: Int {
         LocalAgent.allCases.filter { agent in
             guard let state = model.integrationStates[agent.rawValue] else { return false }
-            return state.version != nil && state.issue == nil
+            return state.version != nil && state.issue == nil && (agent != .codex || model.codexConnection == .ready)
         }.count
     }
 
@@ -265,7 +265,7 @@ private struct AgentStatusSection: View {
                 ForEach(LocalAgent.allCases, id: \.rawValue) { agent in
                     let state = model.integrationStates[agent.rawValue]
                     let checking = model.checkingIntegrations.contains(agent)
-                    let ready = state?.version != nil && state?.issue == nil
+                    let ready = state?.version != nil && state?.issue == nil && (agent != .codex || model.codexConnection == .ready)
                     HStack(alignment: .top, spacing: 7) {
                         AgentMark(agent: agent)
                         Text(agent.title).font(.subheadline.weight(.medium))
@@ -274,7 +274,16 @@ private struct AgentStatusSection: View {
                             HStack(spacing: 5) {
                                 Circle().fill(ready ? MenuPalette.action : (state == nil ? Color.gray : Color.orange))
                                     .frame(width: 6, height: 6)
-                                Text(checking ? "检查中" : ready ? "就绪" : state == nil ? "未启用" : "需处理")
+                                if agent == .codex, state?.version != nil, !checking, !ready {
+                                    switch model.codexConnection {
+                                    case .recovering: Text("恢复连接中")
+                                    case nil, .checking: Text("检查中")
+                                    case .unresponsive: Text("服务无响应")
+                                    default: Text("连接需处理")
+                                    }
+                                } else {
+                                    Text(checking ? "检查中" : ready ? "就绪" : state == nil ? "未启用" : "需处理")
+                                }
                             }
                             if let version = model.detectedAgentVersions[agent.rawValue] ?? state?.version {
                                 Text(version)

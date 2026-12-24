@@ -911,15 +911,14 @@ public struct CodexAppServerControl: CodexControl {
                 continuation.resume(with: Result {
                     let started = Date()
                     var stage = "connect"
+                    var handshakeBytes = 0
                     var connection: JSONRPCWebSocket?
                     defer { connection?.close() }
                     do {
-                        if includeTurns, !includeExecutionItems {
-                            return try Self.readBoundedHistory(socketPath: socketPath, threadId: threadId,
-                                timeout: timeout, checkArchiveList: checkArchiveList, requireLoaded: requireLoaded,
-                                archiveCache: archiveCache)
-                        }
-                        let channel = try JSONRPCWebSocket(socketPath: socketPath, timeout: timeout)
+                        let channel = try JSONRPCWebSocket(socketPath: socketPath, timeout: timeout, handshakeProgress: { bytes in
+                            stage = "handshake"
+                            handshakeBytes = bytes
+                        })
                         connection = channel
                         stage = "initialize"
                         _ = try channel.call("initialize", CodexProtocol.initializeParams())
@@ -931,18 +930,26 @@ public struct CodexAppServerControl: CodexControl {
                             return CodexThreadSnapshot(status: "unavailable", messages: [], archived: true)
                         }
                         stage = "thread/read"
-                        var result = try channel.call("thread/read", CodexProtocol.threadReadParams(threadId: threadId, includeTurns: includeTurns))
-                        if controlTurn, var thread = result["thread"] as? [String: Any], thread["id"] as? String == threadId {
-                            let page = try channel.call("thread/turns/list", ["threadId": threadId, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"])
-                            guard let turns = page["data"] as? [[String: Any]] else { throw CodexControlError.invalidResponse(method: "thread/turns/list") }
-                            thread["turns"] = turns; result["thread"] = thread
+                        let snapshot: CodexThreadSnapshot
+                        if includeTurns, !includeExecutionItems {
+                            snapshot = try Self.readBoundedHistory(connection: channel, threadId: threadId,
+                                timeout: timeout, requireLoaded: requireLoaded)
+                        } else {
+                            var result = try channel.call("thread/read", CodexProtocol.threadReadParams(threadId: threadId, includeTurns: includeTurns))
+                            if controlTurn, var thread = result["thread"] as? [String: Any], thread["id"] as? String == threadId {
+                                stage = "thread/turns/list"
+                                let page = try channel.call("thread/turns/list", ["threadId": threadId, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"])
+                                guard let turns = page["data"] as? [[String: Any]] else { throw CodexControlError.invalidResponse(method: "thread/turns/list") }
+                                thread["turns"] = turns; result["thread"] = thread
+                            }
+                            if !checkArchiveList, (result["thread"] as? [String: Any])?["id"] as? String != threadId {
+                                throw CodexControlError.invalidResponse(method: "thread/read identity")
+                            }
+                            if requireLoaded { try Self.requireExternalRuntime(result, threadId: threadId) }
+                            var decoded = try CodexProtocol.threadSnapshot(fromRead: result, includeExecutionItems: includeExecutionItems)
+                            if controlTurn { decoded.historyLimited = true }
+                            snapshot = decoded
                         }
-                        if !checkArchiveList, (result["thread"] as? [String: Any])?["id"] as? String != threadId {
-                            throw CodexControlError.invalidResponse(method: "thread/read identity")
-                        }
-                        if requireLoaded { try Self.requireExternalRuntime(result, threadId: threadId) }
-                        var snapshot = try CodexProtocol.threadSnapshot(fromRead: result, includeExecutionItems: includeExecutionItems)
-                        if controlTurn { snapshot.historyLimited = true }
                         if includeTurns {
                             successfulReads.withLock { values in
                                 values[threadId] = Date()
@@ -963,7 +970,7 @@ public struct CodexAppServerControl: CodexControl {
                         }
                         throw CodexReadFailure(stage: stage, reason: reason,
                             elapsedMilliseconds: Int(Date().timeIntervalSince(started) * 1_000),
-                            receivedBytes: connection?.receivedBytes ?? 0, includesHistory: includeTurns,
+                            receivedBytes: connection?.receivedBytes ?? handshakeBytes, includesHistory: includeTurns,
                             lastSuccessfulRead: successfulReads.current[threadId])
                     }
                 })
@@ -974,17 +981,8 @@ public struct CodexAppServerControl: CodexControl {
     /// Recover a long conversation using metadata and native message
     /// pages. Old servers and even an oversized single turn still leave runtime
     /// state usable. The server keeps previously mirrored messages by source id.
-    private static func readBoundedHistory(socketPath: String, threadId: String, timeout: TimeInterval,
-        checkArchiveList: Bool, requireLoaded: Bool, archiveCache: CodexArchiveCache) throws -> CodexThreadSnapshot {
-        let connection = try JSONRPCWebSocket(socketPath: socketPath, timeout: timeout)
-        defer { connection.close() }
-        _ = try connection.call("initialize", CodexProtocol.initializeParams())
-        try connection.notify("initialized")
-        if checkArchiveList, ((try? archiveCache.value(socketPath: socketPath) {
-            try archivedThreadIds(connection: connection)
-        }.contains(threadId)) ?? false) {
-            return CodexThreadSnapshot(status: "unavailable", messages: [], archived: true)
-        }
+    private static func readBoundedHistory(connection: JSONRPCWebSocket, threadId: String,
+        timeout: TimeInterval, requireLoaded: Bool) throws -> CodexThreadSnapshot {
         let result = try connection.call("thread/read", CodexProtocol.threadReadParams(threadId: threadId, includeTurns: false))
         guard var thread = result["thread"] as? [String: Any], thread["id"] as? String == threadId else {
             throw CodexControlError.invalidResponse(method: "thread/read identity")
@@ -1828,12 +1826,13 @@ final class JSONRPCWebSocket {
     private(set) var notifications: [[String: Any]] = []
     private(set) var receivedBytes = 0
 
-    init(socketPath: String, timeout: TimeInterval) throws {
+    init(socketPath: String, timeout: TimeInterval, handshakeProgress: ((Int) -> Void)? = nil) throws {
         socket = try UnixSocket(path: socketPath, timeout: timeout)
         self.timeout = timeout
         do {
             try handshake()
         } catch {
+            handshakeProgress?(receivedBytes)
             socket.close()
             throw error
         }

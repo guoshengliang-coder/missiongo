@@ -355,7 +355,7 @@ public enum CodexStatus: Equatable, Sendable {
     public static func check(
         environment: ShellEnvironment,
         location: CodexLocation,
-        run: CommandRunner,
+        run: @escaping CommandRunner,
         daemonWait: TimeInterval = 5, repoPath: String? = nil
     ) async -> CodexStatus {
         guard let binary = CodexLocation.binary(environment: environment) else { return .notInstalled }

@@ -1,7 +1,8 @@
-import { useId, useState, type ReactNode } from "react";
+import { api } from "./api";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { ChevronDown, CircleAlert, CircleCheck, CircleDot, CirclePause, LoaderCircle } from "lucide-react";
 import { useI18n } from "./i18n";
-import type { AgentSessionCommand, AgentSessionStatus } from "./types";
+import type { AgentSession, AgentSessionCommand, AgentSessionStatus } from "./types";
 import type { OutgoingReply, ReplySourceState } from "./agent-session-view";
 
 export function isHistoryLimited(error: string | undefined): boolean {
@@ -13,8 +14,37 @@ export function isThreadNotLoaded(error:string|undefined):boolean {
 }
 
 /** Keep the actionable recovery instruction separate from the source diagnostic. */
-export function AgentSessionError({error,onRetry}:{error:string;onRetry:()=>void}) {
+function CodexConnectionNotice({session,error,onRetry}:{session:AgentSession;error:string;onRetry:()=>void}) {
   const {t}=useI18n();
+  const [status,setStatus]=useState<"idle"|"waiting"|"failed">("idle");
+  const state=session.turnState?.codexRecovery;
+  const node=session.recoveryNode?.name ?? "Mac";
+  const offline=session.recoveryNode?.online===false;
+  useEffect(()=>{
+    if(status!=="waiting") return;
+    const timer=setTimeout(()=>setStatus("idle"),15000);
+    return ()=>clearTimeout(timer);
+  },[status]);
+  const canRetry=["failed","session","unresponsive"].includes(state ?? "") && session.recoveryNode?.online && session.canReply && !session.archivedAt && !session.managedExecution;
+  const message=offline ? "codexOffline" : state==="recovering" ? "codexRestoring" : state==="credentials" ? "codexCredentials"
+    : state==="checking" ? "codexChecking" : status==="waiting" ? "codexRequested" : status==="failed" ? "codexRetryFailed"
+    : state==="unresponsive" ? "codexUnresponsive" : state==="session" ? "codexSessionSlow" : "codexUnavailable";
+  return <div className="inline-error"><p role="status">{t(message,{node})}</p>
+    {canRetry && <button type="button" className="secondary-button" disabled={status==="waiting"} onClick={async()=>{
+      setStatus("waiting");
+      try { await api.reconnectCodex(session.id); onRetry(); }
+      catch { setStatus("failed"); }
+    }}>{t("codexReconnect")}</button>}
+    <details><summary>{t("executionStopDiagnostic")}</summary><p>{error}</p></details>
+  </div>;
+}
+
+export function AgentSessionError({error,onRetry,session}:{error:string;onRetry:()=>void;session?:AgentSession|undefined}) {
+  const {t}=useI18n();
+  if(session?.agentKind==="codex" && session.source!=="external" && session.status==="unavailable"
+    && (session.turnState?.codexRecovery || error.includes("控制通道连接失败"))) {
+    return <CodexConnectionNotice key={session.id} session={session} error={error} onRetry={onRetry}/>;
+  }
   if(!isThreadNotLoaded(error)) return <p className="inline-error">{error}</p>;
   return <div className="inline-error"><p role="status">{t("agentThreadNotLoaded")}</p>
     <details><summary>{t("executionStopDiagnostic")}</summary><p>{error}</p></details>

@@ -82,6 +82,7 @@ export interface AgentSessionActivity {
 
 export interface AgentSessionTurnState {
   readonly replyReadiness?: { readonly state: "ready" | "occupied" | "unknown"; readonly checkedAt: string };
+  readonly codexRecovery?: string;
   readonly connectionCheckRequestedAt?: string;
   /** Server-owned start boundary; a delivery receipt is not source progress. */
   readonly healthStartedAt?: string;
@@ -678,6 +679,39 @@ function boundedAttentionText(text: string): string {
 }
 
 export class AgentSessionStore {
+  // A short-lived hint for the original listener, never an input command.
+  private readonly reconnects = new Map<string, {sessionId:string; id:string; until:number}>();
+
+  // The bounded mirror poll cannot establish idleness: check the entire node.
+  // Even an idle mirror needs two independent native empty-list proofs.
+  codexRestartIdle(nodeId: string): boolean {
+    const busy = this.database.connection.prepare(`
+      SELECT 1 FROM dispatches WHERE node_id=? AND agent_kind='codex' AND status IN ('queued','delivered')
+      UNION ALL SELECT 1 FROM managed_execution_intents WHERE node_id=? AND ownership_held=1
+      UNION ALL SELECT 1 FROM external_agent_sessions WHERE native_node_id=? AND agent_kind='codex' AND archived_at IS NULL
+      UNION ALL SELECT 1 FROM agent_sessions s WHERE s.node_id=? AND s.agent_kind='codex' AND (
+        (s.archived_at IS NULL AND (
+          s.status NOT IN ('idle','unavailable','failed','suspended')
+          OR json_extract(s.turn_state_json,'$.turnActive') IS NOT 0
+          OR json_extract(s.turn_state_json,'$.waitingForInput')=1
+          OR s.agent_session_ref LIKE 'pending:%'))
+        OR EXISTS (SELECT 1 FROM agent_session_commands c WHERE c.session_id=s.id
+          AND c.status IN ('queued','delivering','delivery_unknown'))
+        OR EXISTS (SELECT 1 FROM agent_session_approvals a WHERE a.session_id=s.id
+          AND (a.status IN ('pending','reconnecting','unavailable','inProgress')
+            OR a.retry_status IN ('queued','delivering','delivered')))
+      ) LIMIT 1`).get(nodeId,nodeId,nodeId,nodeId);
+    return !busy;
+  }
+
+  requestReconnect(nodeId:string, sessionId:string) {
+    const now = Date.now();
+    for (const [key, value] of this.reconnects) if (value.until <= now) this.reconnects.delete(key);
+    if (this.reconnects.has(nodeId)) return false;
+    this.reconnects.set(nodeId, {sessionId, id:randomUUID(), until:now + 15_000});
+    return true;
+  }
+
   constructor(private readonly database: MissionGoDatabase, private readonly attachments?: AgentSessionAttachments) {}
 
   private freeSession(dispatchId: string) {
@@ -1582,7 +1616,7 @@ export class AgentSessionStore {
   listForNode(nodeId: string, interruptsOnly = false): readonly NodeAgentSession[] {
     this.failStuckDeliveringCommands();
     const sourceArchiveBefore = new Date(Date.now() - SOURCE_ARCHIVE_POLL_MS).toISOString();
-    const selection = `SELECT id, dispatch_id, agent_kind, agent_session_ref, status, last_error, updated_at,
+    const selection = `SELECT id, dispatch_id, agent_kind, agent_session_ref, turn_state_json, status, last_error, updated_at,
                 archived_at, archive_source, archive_reason, source_archived_at, source_archive_error, source_restore_pending,
                 desired_settings_json, settings_revision, applied_settings_revision, settings_error_revision,
                 COALESCE(s.mode, (SELECT d.mode FROM dispatches d WHERE d.id=s.dispatch_id)) AS approval_review_mode
@@ -1641,10 +1675,12 @@ export class AgentSessionStore {
       ).run(nodeId, page[page.length - 1]!.id);
       return page;
     });
-    // Ordinary delivery keeps its independent bounded page and existing order.
+    // An explicit reconnect must fit in the bounded page even with 100 newer failures.
+    const hint = this.reconnects.get(nodeId);
+    const priority = !interruptsOnly && hint && hint.until > Date.now() ? hint.sessionId : "";
     const ordinaryRows = this.database.connection.prepare(selection +
-      " ORDER BY archive_source = 'source', updated_at DESC LIMIT 100")
-      .all(...args(0, "")) as unknown as SessionRow[];
+      " ORDER BY id = ? DESC, archive_source = 'source', updated_at DESC LIMIT 100")
+      .all(...args(0, ""), priority) as unknown as SessionRow[];
     const rows = [...managedRows, ...ordinaryRows];
     return rows.map((row) => {
       const managed = this.managedBinding(row.id);
@@ -1652,7 +1688,12 @@ export class AgentSessionStore {
       const pending = this.pendingCommand(row.id);
       const command = pending?.kind === "interrupt" ? pending : (managed && (managed.stopRequested || !["running", "waiting"].includes(managed.state))) ? undefined : pending;
       const autoArchived = row.archive_reason === "auto";
+      const reconnect = hint && priority === row.id
+        && !revoked && !managed && !row.archived_at && row.status === "unavailable"
+        && row.agent_kind === "codex" && !this.itemsCompleted(row.id)
+        && ["failed","unresponsive","session"].includes(JSON.parse(row.turn_state_json).codexRecovery);
       return {
+        ...(reconnect ? {reconnectId:hint.id} : {}),
         id: row.id,
         dispatchId: row.dispatch_id,
         ...(this.managedBinding(row.id) ? { managedExecution: this.managedBinding(row.id)! } : {}),
@@ -1834,7 +1875,10 @@ export class AgentSessionStore {
       text: latestMessage.text,
       questions_json: latestMessage.questionsJson,
     } : undefined);
-    const turnStateJson = JSON.stringify(health.turnState);
+    const {codexRecovery: oldRecovery, ...taskState} = health.turnState;
+    const recovery = health.ignoredExecution ? oldRecovery
+      : session.agent_kind === "codex" && input.status === "unavailable" ? input.turnState?.codexRecovery : undefined;
+    const turnStateJson = JSON.stringify(recovery ? {...taskState, codexRecovery:recovery} : taskState);
     const sourceActivityAt = normalizedSourceTimestamp(input.activityAt, now, "activityAt");
     const error = health.ignoredExecution ? session.last_error
       : storedSessionError(input.error, input.status === "failed" ? input.failure : undefined);

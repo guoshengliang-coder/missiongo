@@ -27,6 +27,13 @@ private final class FakeDaemon: @unchecked Sendable {
         return ok(#"{"status":"started","backend":"pid"}"#)
     }
 
+    func stop() {
+        listener.withLock { descriptor in
+            if let open = descriptor { _ = close(open) }
+            descriptor = nil
+        }
+    }
+
     deinit {
         listener.current.map { _ = close($0) }
     }
@@ -3317,5 +3324,244 @@ final class SkillSyncTests: XCTestCase {
         XCTAssertThrowsError(try SkillSync.apply(skill: "<!doctype html>", targets: [])) {
             XCTAssertEqual($0 as? SkillSync.SyncError, .invalidSkill)
         }
+    }
+}
+
+final class CodexRecoveryTests: XCTestCase {
+    private func fixture() throws -> (LocalIntegrations, ShellEnvironment, String) {
+        let home = try shortTemporaryDirectory()
+        let socket = CodexLocation(codexHome: home).controlSocketPath
+        try FileManager.default.createDirectory(atPath: (socket as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        addTeardownBlock {
+            defaults.removePersistentDomain(forName: suite)
+            try FileManager.default.removeItem(atPath: home)
+        }
+        let access = LocalIntegrations(defaults: defaults)
+        access.finish(.codex, attempt: access.begin(.codex), version: "test")
+        return (access, ShellEnvironment(path: try codexOnPath().path, base: ["CODEX_HOME":home]), socket)
+    }
+
+    private func authenticate(_ recovery: CodexRecovery) {
+        var state = NodeLoopState()
+        state.connection = .online
+        state.lastHeartbeatAt = Date()
+        recovery.observeNode(state)
+    }
+
+    private func settled(_ recovery: CodexRecovery, _ environment: ShellEnvironment,
+                         request: String? = nil) async -> CodexRecovery.State {
+        for _ in 0..<100 {
+            let state = await recovery.check(environment: environment, request: request)
+            if state != .recovering { return state }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return .recovering
+    }
+
+    func testConcurrentColdStartAndLostListener() async throws {
+        let (access, environment, path) = try fixture()
+        let daemon = FakeDaemon(bringsUp: path)
+        let recovery = CodexRecovery(access: access, runner: fakeCodex(daemon: daemon))
+        let initial = await recovery.check(environment: environment)
+        XCTAssertEqual(initial, .blocked)
+        authenticate(recovery)
+        let launcher = CodexLauncher(environment: environment, serverUrl: nil, recovery: { recovery })
+        let session = NodeAgentSession(id: "sample", agentKind: "codex", sessionRef: "thread", status: "idle")
+        let report = try await launcher.synchronize(session.forSync(.observation))
+        XCTAssertEqual(report.codexRecovery, "recovering")
+        XCTAssertEqual(try APIClient.uploadableSnapshot(report).codexRecovery, "recovering")
+        let state = await settled(recovery, environment)
+        XCTAssertEqual(state, .ready)
+        XCTAssertEqual(daemon.starts.current, 1)
+        daemon.stop()
+        XCTAssertEqual(CodexRecovery.probe(path), .failed)
+        try FileManager.default.removeItem(atPath: path)
+        let restored = await settled(recovery, environment)
+        XCTAssertEqual(restored, .ready)
+        XCTAssertEqual(daemon.starts.current, 2)
+        daemon.stop()
+        recovery.invalidate()
+        let revoked = await settled(recovery, environment)
+        XCTAssertEqual(revoked, .blocked)
+        XCTAssertEqual(daemon.starts.current, 2)
+    }
+
+    func testBudgetAndManualReplay() async throws {
+        let (access, environment, _) = try fixture()
+        let daemon = FakeDaemon()
+        let recovery = CodexRecovery(access: access, runner: fakeCodex(daemon: daemon))
+        authenticate(recovery)
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<20 { group.addTask { _ = await recovery.check(environment: environment) } }
+        }
+        let failed = await settled(recovery, environment)
+        XCTAssertEqual(failed, .failed)
+        XCTAssertEqual(daemon.starts.current, 3)
+        for _ in 0..<2 { _ = await settled(recovery, environment, request: "retry") }
+        XCTAssertEqual(daemon.starts.current, 6)
+        access.disable(.codex)
+        _ = await settled(recovery, environment, request: "other")
+        XCTAssertEqual(daemon.starts.current, 6)
+    }
+
+    func testInvalidCredentialsAndInvalidPathDoNotStart() async throws {
+        let (access, environment, path) = try fixture()
+        let daemon = FakeDaemon()
+        let recovery = CodexRecovery(access: access, runner: fakeCodex(
+            login: CommandResult(code: 1, stdout: "", stderr: "not logged in"), daemon: daemon))
+        authenticate(recovery)
+        let state = await settled(recovery, environment)
+        XCTAssertEqual(state, .credentials)
+        try Data().write(to: URL(fileURLWithPath: path))
+        XCTAssertEqual(CodexRecovery.probe(path), .blocked)
+        XCTAssertEqual(daemon.starts.current, 0)
+    }
+}
+
+final class CodexRuntimeHealthTests: XCTestCase {
+    func testBoundedHistoryTimeoutKeepsReadStageAndBytes() async throws {
+        let server = try FakeAppServer { message in
+            guard let id = message["id"], message["method"] as? String != "thread/read" else { return [] }
+            return [["jsonrpc": "2.0", "id": id, "result": ["data": []]]]
+        }
+        do {
+            _ = try await CodexAppServerControl(readTimeout: 0.1).readThread(socketPath: server.path, threadId: "private-id")
+            XCTFail("Expected bounded history timeout")
+        } catch let failure as CodexReadFailure {
+            XCTAssertEqual(failure.stage, "thread/read")
+            XCTAssertTrue(failure.includesHistory)
+            XCTAssertGreaterThan(failure.receivedBytes, 0)
+            XCTAssertFalse(failure.localizedDescription.contains("private-id"))
+        }
+        server.waitUntilDone()
+    }
+
+    func testReadOnlyProbeDistinguishesMissingResponseAndPartialList() async throws {
+        for scenario in ["silent", "timeout", "partial", "busy", "empty"] {
+            let server = try FakeAppServer { message in
+                guard let id = message["id"], scenario != "silent" else { return [] }
+                let method = message["method"] as? String
+                if method == "thread/list", scenario == "timeout" { return [] }
+                var result: [String: Any] = ["data": scenario == "busy" ? ["thread"] : []]
+                if scenario == "partial" { result["nextCursor"] = "more" }
+                return [["jsonrpc": "2.0", "id": id, "result": result]]
+            }
+            let answer = await CodexRuntimeChecks.query(server.path, loaded: scenario != "timeout", timeout: 0.1)
+            XCTAssertEqual(answer, scenario == "empty" ? .responsive : scenario == "timeout" ? .timeout : .unknown)
+            server.waitUntilDone()
+            XCTAssertFalse(server.methods.contains("thread/resume"))
+        }
+    }
+
+    func testOnlyConfirmedIdleMayRestartAndRecheck() async {
+        for scenario in ["healthy", "unknown", "busy", "secondBusy", "changed", "revoked", "unauthorized",
+                         "nativeDuringHTTP", "raced", "manual", "recovered", "spent", "restartFailed", "idle"] {
+            let path = UUID().uuidString
+            let nativeLoaded = Locked(false)
+            let probes = Locked(0), lists = Locked(0), restarts = Locked(0)
+            let checks = CodexRuntimeChecks(probe: {
+                probes.withLock { $0 += 1 }
+                if scenario == "unknown" { return .unknown }
+                return scenario == "healthy" || (scenario == "recovered" && probes.current == 2) || probes.current > 2
+                    ? .responsive : .timeout
+            }, nodeIdle: {
+                if scenario == "nativeDuringHTTP" && lists.current == 1 { nativeLoaded.withLock { $0 = true } }
+                return true
+            }, idle: {
+                if nativeLoaded.current { return false }
+                lists.withLock { $0 += 1 }
+                if scenario == "raced" {
+                    let leave = await CodexActivity.enter(path)
+                    leave()
+                }
+                return scenario != "busy" && !(scenario == "secondBusy" && lists.current == 2)
+            }, identity: {
+                scenario == "changed" && lists.current == 2 ? "other" : "original"
+            }, authorized: { scenario != "unauthorized" }, restart: {
+                restarts.withLock { $0 += 1 }
+                return scenario != "restartFailed"
+            })
+            let result = await checks.diagnose(path: path, mayRestart: scenario != "manual",
+                current: { scenario != "revoked" || lists.current < 2 }, consume: { scenario != "spent" })
+            XCTAssertEqual(restarts.current, ["idle", "restartFailed"].contains(scenario) ? 1 : 0, scenario)
+            if scenario == "idle" {
+                XCTAssertEqual(lists.current, 2)
+                XCTAssertEqual(probes.current, 3)
+                XCTAssertEqual(result, .recovering)
+            }
+            XCTAssertFalse(CodexActivity.restarting(path))
+        }
+    }
+}
+
+extension CodexRecoveryTests {
+    func testBusinessErrorBreaksStreakAndListenerFlapPreservesBudget() async throws {
+        let (access, environment, path) = try fixture()
+        let server = try FakeAppServer(path: path, connections: 6) { _ in [] }
+        let recovery = CodexRecovery(access: access)
+        authenticate(recovery)
+        let probes = Locked(0), restarts = Locked(0)
+        let checks = CodexRuntimeChecks(probe: {
+            probes.withLock { $0 += 1 }
+            return .timeout
+        }, nodeIdle: { true }, idle: { true }, identity: { "owner" }, authorized: { true }, restart: {
+            restarts.withLock { $0 += 1 }
+            return false
+        })
+        func fail(_ delay: Double = 0) async {
+            _ = await recovery.failedRead(environment: environment, session: "one", request: nil,
+                                          checks: checks, now: Date().addingTimeInterval(delay))
+        }
+        await fail()
+        await recovery.interrupted(path: path, session: "one")
+        await fail()
+        try await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(probes.current, 0)
+        await fail()
+        for _ in 0..<100 where restarts.current == 0 { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(restarts.current, 1)
+        let fm = FileManager.default
+        try fm.moveItem(atPath: path, toPath: path + ".old")
+        try Data().write(to: URL(fileURLWithPath: path))
+        let blocked = await recovery.check(environment: environment)
+        XCTAssertEqual(blocked, .blocked)
+        try fm.removeItem(atPath: path)
+        try fm.moveItem(atPath: path + ".old", toPath: path)
+        await fail()
+        await fail()
+        await fail(31)
+        for _ in 0..<100 where probes.current < 3 { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(probes.current, 3)
+        XCTAssertEqual(restarts.current, 1)
+        server.waitUntilDone()
+    }
+
+    func testIndependentCyclesAndNewerSuccessInvalidateOldProbe() async throws {
+        let (access, environment, path) = try fixture()
+        let server = try FakeAppServer(path: path, connections: 4) { _ in [] }
+        let recovery = CodexRecovery(access: access)
+        authenticate(recovery)
+        let probes = Locked(0)
+        let checks = CodexRuntimeChecks(probe: {
+            probes.withLock { $0 += 1 }
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            return .timeout
+        }, nodeIdle: { true }, idle: { true }, identity: { "owner" }, authorized: { true }, restart: {
+            XCTFail("stale probe restarted a service")
+            return false
+        })
+        for id in ["one", "two"] {
+            _ = await recovery.failedRead(environment: environment, session: id, request: nil, checks: checks)
+        }
+        XCTAssertEqual(probes.current, 0)
+        _ = await recovery.failedRead(environment: environment, session: "one", request: nil, checks: checks)
+        await recovery.observed(path: path, session: "two")
+        try await Task.sleep(nanoseconds: 140_000_000)
+        let state = await recovery.failedRead(environment: environment, session: "one", request: nil, checks: checks)
+        XCTAssertEqual(state, .session)
+        XCTAssertEqual(probes.current, 1)
+        server.waitUntilDone()
     }
 }

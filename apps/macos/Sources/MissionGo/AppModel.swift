@@ -157,6 +157,9 @@ final class AppModel: ObservableObject {
     private let store = KeychainCredentialStore()
     private let credentialAccess = AsyncCredentialAccess()
     private var loginGeneration = 0
+    @Published private(set) var codexConnection: CodexRecovery.State?
+    private var recovery: CodexRecovery?
+    private var connectionTask: Task<Void, Never>?
     private let integrations = LocalIntegrations()
     private let candidateSnapshot = MappedRepositorySnapshot()
     private let defaults = UserDefaults.standard
@@ -524,12 +527,17 @@ final class AppModel: ObservableObject {
 
     private func refreshingAdapter(_ agent: LocalAgent, base: ShellEnvironment, serverUrl: String) -> RefreshingAgentAdapter {
         let settings = ClientLaunchSettings.load(agent)
+        // Session adapters retain their original workspace and approval channel across loop restarts.
+        let recovery: @Sendable () async -> CodexRecovery? = { [weak self] in
+            guard settings == ClientLaunchSettings.load(.codex) else { return nil }
+            return await self?.recovery
+        }
         let initial = clientEnvironments[agent] ?? base
         let access = integrations
         let make: @Sendable (ShellEnvironment, String?) -> any AgentAdapter = { environment, cwd in
             let runner = Commands.runner(environment: environment, directory: cwd ?? Paths.homeDirectory())
             if agent == .claudeCode { return SessionLauncher(environment: environment, run: runner) }
-            return CodexLauncher(environment: environment, serverUrl: serverUrl, run: runner, stopJournal: .application)
+            return CodexLauncher(environment: environment, serverUrl: serverUrl, run: runner, recovery: recovery, stopJournal: .application)
         }
         return RefreshingAgentAdapter(base: make(initial, nil), sessions: sessionAdapters[agent] ?? .init()) { cwd in
             guard let attempt = access.state(for: agent)?.attempt else { throw LaunchError("客户端集成已停用。") }
@@ -579,7 +587,23 @@ final class AppModel: ObservableObject {
         timing.agentDetectTTL = 0
         let snapshot = candidateSnapshot
         let access = integrations
-        let codexHome = CodexLocation(environment: clientEnvironments[.codex] ?? environment).codexHome
+        let codexEnvironment = clientEnvironments[.codex] ?? environment
+        let codexHome = CodexLocation(environment: codexEnvironment).codexHome
+        let recovery = CodexRecovery(access: access, api: APIClient(serverUrl: credential.serverUrl, token: credential.token))
+        self.recovery = recovery
+        connectionTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard self?.loopGeneration == generation else { return }
+                if self?.loopState.lastHeartbeatAt == nil {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    continue
+                }
+                let state = await recovery.check(environment: codexEnvironment)
+                guard self?.loopGeneration == generation else { return }
+                self?.codexConnection = state
+                try? await Task.sleep(nanoseconds: state == .recovering || state == .checking ? 1_000_000_000 : 10_000_000_000)
+            }
+        }
         let claudeConfigDirectory = clientEnvironments[.claudeCode]?.environment["CLAUDE_CONFIG_DIR"]
         let loop = NodeLoop(
             api: APIClient(serverUrl: credential.serverUrl, token: credential.token),
@@ -650,6 +674,9 @@ final class AppModel: ObservableObject {
     /// under way finishes in the background and is ignored here. Sessions it
     /// started are never touched.
     private func stopLoop() {
+        recovery?.invalidate()
+        connectionTask?.cancel()
+        codexConnection = nil
         loopGeneration += 1
         skillSyncTracker.invalidateAll()
         loop = nil
@@ -706,6 +733,7 @@ final class AppModel: ObservableObject {
     private func apply(_ state: NodeLoopState) {
         refreshIntegrationStates()
         loopState = state
+        recovery?.observeNode(state)
         refreshSkillStates()
         // The heartbeat carries the mapping, so a change made in the console
         // shows up here within one beat. Only a changed snapshot is applied, so

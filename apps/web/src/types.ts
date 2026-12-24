@@ -510,6 +510,7 @@ export interface AgentSessionActivity {
 
 export interface AgentSessionTurnState {
   readonly replyReadiness?: { readonly state: "ready" | "occupied" | "unknown"; readonly checkedAt: string };
+  readonly codexRecovery?: string;
   readonly connectionCheckRequestedAt?: string;
   readonly observedAt?: string;
   readonly waitingActivityAt?: string | null;
@@ -571,6 +572,7 @@ export interface DocumentPlanApprovalState {
   readonly documentId?: string; readonly revision?: string;
 }
 export interface AgentSession {
+  readonly recoveryNode?: {name:string; online:boolean};
   readonly sessionPurpose?: "integration";
   readonly developmentReview?: {required: boolean; unavailable?: boolean; activeTaskId?: string; records: import("@missiongo/domain").DevelopmentReviewEvidence[]} | undefined;
   readonly performanceTurns?: readonly {commandId:string;turnId:string}[];

@@ -452,6 +452,8 @@ export function AgentSessionConsole({
         incoming,
       );
     },
+    refetchInterval: query => query.state.data?.status === "unavailable" && query.state.data.turnState?.codexRecovery
+      ? (["recovering","checking"].includes(query.state.data.turnState.codexRecovery) ? 2000 : 10000) : false,
     enabled: Boolean(linked?.agentSessionId) && documentVisible,
     retry: (failures, error) => !isSessionAccessError(error) && failures < 1,
     ...(latchedError ? { staleTime: 0 } : {}),
@@ -1617,7 +1619,7 @@ export function AgentSessionConsole({
                 ) : selected.source !== "external" && (selected.agentKind !== "codex" || (sessionStatus !== "idle" && sessionStatus !== "active"))
                   && inlineError
                   && !isHistoryLimited(inlineError) ? (
-                  <AgentSessionError error={inlineError} onRetry={()=>void sessionQuery.refetch()} />
+                  <AgentSessionError session={sessionQuery.data} error={inlineError} onRetry={()=>void sessionQuery.refetch()} />
                 ) : null}
                 {writerOccupied && command && sessionQuery.data && selected.agentSessionId && <AgentWriterRecovery
                   key={`${selected.agentSessionId}:${command.id}`} session={sessionQuery.data} command={command} nodeName={selected.nodeName}

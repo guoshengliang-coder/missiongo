@@ -88,6 +88,6 @@ export function sessionHealth(status: AgentSessionStatus, turn: AgentSessionTurn
 
 /** Observation clocks must not reorder conversations or create unread activity. */
 export function executionTurnState(turn: AgentSessionTurnState): Omit<AgentSessionTurnState, "observedAt" | "lastProgressAt" | "waitingForPermission" | "healthStartedAt"> {
-  const { observedAt: _observed, lastProgressAt: _progress, waitingActivityAt: _wait, waitingForPermission: _permission, healthStartedAt: _boundary, replyReadiness: _readiness, connectionCheckRequestedAt: _request, ...execution } = turn;
+  const { codexRecovery: _recovery, observedAt: _observed, lastProgressAt: _progress, waitingActivityAt: _wait, waitingForPermission: _permission, healthStartedAt: _boundary, replyReadiness: _readiness, connectionCheckRequestedAt: _request, ...execution } = turn;
   return execution;
 }
