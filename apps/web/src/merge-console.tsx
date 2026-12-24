@@ -163,22 +163,47 @@ export function IntegrationDetails({productId,sessionId}:{productId:string;sessi
   </>;
 }
 
-export function PendingMergeButton({productId,onSession}:{productId:string;onSession:(id:string)=>Promise<void>}) {
+type LaunchProps = {
+  launching: boolean;
+  onLaunch: () => void;
+  onResult: (sessionId?: string) => void;
+};
+
+export function PendingMergeButton({productId,onSession,visible,onRelease,...launch}:LaunchProps & {visible:boolean;onRelease:()=>void;productId:string;onSession:(id:string)=>Promise<void>}) {
   const {t}=useI18n(),query=useIntegrationQueue(productId);
-  const [open,setOpen]=useState(false);
-  useEffect(()=>setOpen(false),[productId]);
+  const [phase,setPhase]=useState<"closed"|"editing"|"sending"|"detached">("closed");
+  const close=()=>{setPhase("closed");onRelease();};
+  useEffect(()=>{
+    if(!visible && phase==="editing")setPhase("detached");
+  },[visible,phase]);
   const counts=query.data?.pages[0]?.counts;
   const count=(counts?.merge??0)+(counts?.release??0);
   return <>
-    <button type="button" className="secondary-button merge-entry" onClick={()=>setOpen(true)}>
+    {visible&&<button type="button" className="secondary-button merge-entry" disabled={launch.launching||phase==="sending"} onClick={()=>setPhase("editing")}>
       {t("integrationQueueTitle")} {query.isSuccess&&<span className="agent-unread-badge">{count}</span>}
-    </button>
-    {open&&<MergeDialog key={productId} productId={productId} onClose={()=>setOpen(false)}
-      onSession={async id=>{await onSession(id);setOpen(false);}}/>}
+    </button>}
+    {phase!=="closed"&&<MergeDialog productId={productId} onClose={close}
+      hidden={!visible||phase!=="editing"}
+      onLaunch={()=>{setPhase("sending");launch.onLaunch();}}
+      onResult={id=>{
+        // Keep failed requests available for explicit retry without reopening
+        // the dialog on top of a different conversation.
+        if(id)close();
+        else setPhase(launch.launching?"editing":"detached");
+        launch.onResult(id);
+      }}
+      onSession={async id=>{await onSession(id);close();}}/>}
   </>;
 }
 
-function MergeDialog({productId,onClose,onSession}:{productId:string;onClose:()=>void;onSession:(id:string)=>Promise<void>}) {
+type MergeDialogProps = Omit<LaunchProps,"launching"> & {
+  hidden: boolean;
+  productId: string;
+  onClose: () => void;
+  onSession: (id:string) => Promise<void>;
+};
+
+function MergeDialog({productId,onClose,onSession,onLaunch,onResult,hidden}:MergeDialogProps) {
   const {t,formatTime}=useI18n();
   const [stage,setStage]=useState("all"),[history,setHistory]=useState(false),[exceptions,setExceptions]=useState(false);
   const queue=useIntegrationQueue(productId,stage);
@@ -196,7 +221,9 @@ function MergeDialog({productId,onClose,onSession}:{productId:string;onClose:()=
     for(const delivery of page.deliveries)catalog.current.set(delivery.id,delivery);
   }
   const client=useQueryClient();
-  const [createdBatch,setCreatedBatch]=useState<Batch>();
+  const submitting=useRef(false);
+  const finishLaunch=useRef(onResult);
+  finishLaunch.current=onResult;
   const openSession=useMutation({mutationFn:onSession});
   const nodes=useQuery({queryKey:["nodes"],queryFn:api.listNodes});
   const defaults=useQuery({queryKey:["dispatch-defaults"],queryFn:api.getDispatchDefaults});
@@ -275,11 +302,15 @@ function MergeDialog({productId,onClose,onSession}:{productId:string;onClose:()=
     if(!config)throw new Error("Missing configuration");
     frozen.current??={requestKey:crypto.randomUUID(),selection,config,publish:effectivePublish,saveAsDefault,operation,...(effectivePublish&&scope.data?{scopeDigest:scope.data.digest,...(historicalGaps.length?{historicalGapsAcknowledged:historyReviewDigest===scope.data.digest}:{})}:{})};
     const f=frozen.current;
-    return post<Batch>(`/api/v1/products/${productId}/merge-batches`,{...f.config,requestKey:f.requestKey,selection:f.selection,publish:f.publish,saveAsDefault:f.saveAsDefault,operation:f.operation,...(f.scopeDigest?{scopeDigest:f.scopeDigest}:{}),...(f.historicalGapsAcknowledged?{historicalGapsAcknowledged:true}:{}),integrationProtocol:1});
-  },onSuccess:b=>{
+    const batch=await post<Batch>(`/api/v1/products/${productId}/merge-batches`,{...f.config,requestKey:f.requestKey,selection:f.selection,publish:f.publish,saveAsDefault:f.saveAsDefault,operation:f.operation,...(f.scopeDigest?{scopeDigest:f.scopeDigest}:{}),...(f.historicalGapsAcknowledged?{historicalGapsAcknowledged:true}:{}),integrationProtocol:1});
+    if(!batch?.sessionId)throw new Error("Missing integration session");
+    return batch;
+  },onSuccess:()=>{
+    // Cancel pre-creation snapshots. The console can share this background
+    // read with missing-session recovery without waiting to change routes.
+    void client.cancelQueries({queryKey:["agent-sessions"]});
+    void client.invalidateQueries({queryKey:["agent-sessions"]});
     void client.invalidateQueries({queryKey:["integration-defaults"]});
-    setCreatedBatch(b);
-    openSession.mutate(b.sessionId);
     void client.invalidateQueries({queryKey:["merge-deliveries",productId]});
   },onError:error=>{
     if(error instanceof ApiError && error.status>=400 && error.status<500) {
@@ -291,8 +322,23 @@ function MergeDialog({productId,onClose,onSession}:{productId:string;onClose:()=
     }
     void query.refetch();void queue.refetch();if(effectivePublish)void scope.refetch();
   }});
-  const locked=start.isPending||openSession.isPending||Boolean(frozen.current);
-  const active=createdBatch??(occupancy?.active?{sessionId:occupancy.sessionId}:legacy?query.data?.batches.find(b=>b.state==="active"):undefined);
+  // Navigation callbacks belong to this mounted dialog only. Keep the frozen
+  // request on failure even when the user has already left the launch view.
+  const submit=()=>{
+    if(submitting.current)return;
+    submitting.current=true;
+    onLaunch();
+    start.mutate(undefined,{
+      onSuccess:batch=>finishLaunch.current(batch.sessionId),
+      onError:()=>{
+        submitting.current=false;
+        finishLaunch.current();
+      },
+    });
+  };
+  if(hidden)return null;
+  const locked=openSession.isPending||Boolean(frozen.current);
+  const active=occupancy?.active?{sessionId:occupancy.sessionId}:legacy?query.data?.batches.find(b=>b.state==="active"):undefined;
   const retryOriginal=Boolean(frozen.current&&occupancy?.active&&occupancy.requestKey===frozen.current.requestKey);
   const candidates=queue.data?.pages.flatMap(p=>p.deliveries)??[];
   const selectable=candidates.filter(d=>d.blocker!=="changed"&&!d.queue.blocker&&d.queue.stage!=="review");
@@ -309,7 +355,7 @@ function MergeDialog({productId,onClose,onSession}:{productId:string;onClose:()=
   const modelUnavailable=Boolean(config?.model && (!models || !models.some(m=>m.id===config.model)));
   const configValid=Boolean(!modeIssue&&!modelUnavailable&&config&&node?.online&&node.supportsFreeSessions&&node.repos.some(r=>r.productId===productId)&&node.agents.some(a=>a.kind===config.agentKind&&a.ready!==false));
   return <><Modal title={t("integrationQueueTitle")} subtitle="" headerActions={<button type="button" className="icon-button" aria-label={t("queueHistory")} title={t("queueHistory")} disabled={locked} onClick={()=>setHistory(true)}><History size={20} aria-hidden="true"/></button>} onClose={onClose} wide scrolls
-    dirty={!createdBatch&&(Boolean(selectedCount)||publish||saveAsDefault||Boolean(initialConfig.current&&JSON.stringify(config)!==initialConfig.current))} pending={start.isPending||openSession.isPending}>
+    dirty={Boolean(selectedCount)||publish||saveAsDefault||Boolean(initialConfig.current&&JSON.stringify(config)!==initialConfig.current)} pending={openSession.isPending}>
     {()=><div className="merge-dialog">
       <ol className="merge-steps" aria-label={t("mergeSteps")}>{([1,2] as const).map(number=><li key={number} aria-current={step===number?"step":undefined} data-complete={step>number}><span className="merge-step-number">{number}</span><span>{t(number===1?"mergeStepSelect":"mergeStepConfigure")}</span>{number===1&&<ArrowRight className="merge-step-arrow" size={16} aria-hidden="true"/>}</li>)}</ol>
       {queue.isPending&&<p role="status">{t("mergeLoading")}</p>}
@@ -335,7 +381,7 @@ function MergeDialog({productId,onClose,onSession}:{productId:string;onClose:()=
       </div>)}</div>
       {queue.hasNextPage&&<button type="button" className="secondary-button" disabled={queue.isFetchingNextPage} onClick={()=>void queue.fetchNextPage()}>{t("queueLoadMore")}</button>}
       </div>
-      {!createdBatch&&!selectedValid&&!retryOriginal&&<div role="alert" className="inline-error">{t("mergeSelectionChanged")} <button type="button" className="secondary-button" disabled={locked} onClick={()=>{setSelected(prev=>Object.fromEntries(Object.entries(prev).filter(([id,revision])=>selectable.some(d=>d.id===id&&d.revision===revision))));setStep(1);}}>{t("mergeReviewSelection")}</button></div>}
+      {!selectedValid&&!retryOriginal&&<div role="alert" className="inline-error">{t("mergeSelectionChanged")} <button type="button" className="secondary-button" disabled={locked} onClick={()=>{setSelected(prev=>Object.fromEntries(Object.entries(prev).filter(([id,revision])=>selectable.some(d=>d.id===id&&d.revision===revision))));setStep(1);}}>{t("mergeReviewSelection")}</button></div>}
       {step===2&&<div className="merge-configuration-step">
       <section className="merge-config"><div className="help-label"><strong>{t("mergeExecutor")}</strong><HelpHint title={t("mergeExecutor")}><p>{t("mergeExecutorHelp")}</p><p>{t("integrationAuthorization")}</p><p>{t(operation==="publish_only"?"queuePublishOnlyHelp":"mergeAuthorizationShort")}</p></HelpHint></div>
         <div className="merge-config-fields">
@@ -393,8 +439,8 @@ function MergeDialog({productId,onClose,onSession}:{productId:string;onClose:()=
       <div className="form-footer merge-footer">
         {step===2&&<button type="button" className="secondary-button" disabled={locked} onClick={()=>setStep(1)}>{t("mergePrevious")}</button>}
         {step===1?<button type="button" className="primary-button" disabled={locked||Boolean(active)||!selectedCount||!selectedValid||!queueAvailable||(legacy&&(!query.data||!canUseLastRead(query.error)))} onClick={()=>setStep(2)}>{t("mergeNext")}</button>:
-        <button type="button" className="primary-button" disabled={readRejected||start.isPending||openSession.isPending||(Boolean(active)&&!retryOriginal)||(!frozen.current&&(!configValid||!defaultsReady||!selectedCount||!selectedValid||!queueAvailable||(legacy&&(!query.data||!canUseLastRead(query.error)))||(effectivePublish&&(!scopeAvailable||!scope.data||reviewedDigest===undefined||scopeReviewNeeded||scope.data.blockers.length>0||historyReviewNeeded))))}
-          onClick={()=>start.mutate()}>{t(start.isError&&frozen.current?"mergeRetry":"mergeStart",{count:selectedCount})}</button>}
+        <button type="button" className="primary-button" disabled={readRejected||openSession.isPending||(Boolean(active)&&!retryOriginal)||(!frozen.current&&(!configValid||!defaultsReady||!selectedCount||!selectedValid||!queueAvailable||(legacy&&(!query.data||!canUseLastRead(query.error)))||(effectivePublish&&(!scopeAvailable||!scope.data||reviewedDigest===undefined||scopeReviewNeeded||scope.data.blockers.length>0||historyReviewNeeded))))}
+          onClick={submit}>{t(start.isError&&frozen.current?"mergeRetry":"mergeStart",{count:selectedCount})}</button>}
 
       </div>
     </div>}
