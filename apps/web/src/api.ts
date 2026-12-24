@@ -428,6 +428,11 @@ export const api = {
   setProjectAdministrators: (productId: string, accountIds: string[], expectedAccountIds: string[]) => request<{accountIds:string[]}>(`/api/v1/products/${encodeURIComponent(productId)}/administrators`, {method:"PUT",body:JSON.stringify({accountIds,expectedAccountIds})}),
   createAccount: (input: { email: string; password: string; role: AccountRole }) =>
     request<Account>("/api/v1/accounts", { method: "POST", body: JSON.stringify(input) }),
+  changeSystemRole: (target: Account, role: AccountRole) =>
+    request<{ role: AccountRole }>(`/api/v1/accounts/${encodeURIComponent(target.id)}/role`, {
+      method: "PUT",
+      body: JSON.stringify({ role, expectedEmail: target.email, expectedUpdatedAt: target.updatedAt, expectedAiScope: target.aiScope }),
+    }),
   updateAccount: (
     accountId: string,
     input: { email?: string; nickname?: string | null; role?: AccountRole; disabled?: boolean; password?: string },

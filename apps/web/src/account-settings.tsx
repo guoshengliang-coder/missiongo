@@ -658,11 +658,24 @@ function PermissionGrid({ account, products, productId, onCancel, onSaved }: { a
   );
 }
 
+function useSystemRoleChange() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (target: Account) => api.changeSystemRole(target, target.role === "member" ? "admin" : "member"),
+    onSettled: async (_result, error) => {
+      if (!error || (error instanceof ApiError && error.code === "role_target_changed")) {
+        await Promise.all(["accounts", "product-accounts"].map(key => client.invalidateQueries({ queryKey: [key] })));
+      }
+    },
+  });
+}
+
 function AccountRow({
   account,
   products,
   filterProductId,
   isSelf,
+  changeRole,
   editor,
   setEditor,
 }: {
@@ -670,6 +683,7 @@ function AccountRow({
   products: readonly Product[];
   filterProductId?: string | undefined;
   isSelf: boolean;
+  changeRole: ReturnType<typeof useSystemRoleChange>;
   editor: AccountEditor | null;
   setEditor: (editor: AccountEditor | null) => void;
 }) {
@@ -687,6 +701,8 @@ function AccountRow({
   const open = editor === editIntent;
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["accounts"] });
+  const promote = account.role === "member";
+  const roleAction = t(promote ? "grantSystemAdmin" : "revokeSystemAdmin");
   const suspend = useMutation({
     mutationFn: (disabled: boolean) => api.updateAccount(account.id, { disabled }),
     onSuccess: invalidate,
@@ -701,6 +717,7 @@ function AccountRow({
 
   useEffect(() => setEmail(account.email), [account.email, open]);
   useEffect(() => setNickname(account.nickname ?? ""), [account.nickname, open]);
+  const accountPending = suspend.isPending || remove.isPending || changeRole.isPending;
   useSettingsDraft(false, suspend.isPending || remove.isPending);
 
   const error = suspend.error ?? remove.error ?? rename.error;
@@ -722,24 +739,34 @@ function AccountRow({
           <span className="account-access-status">{account.disabledAt ? t("suspendedAccount") : "正常"}</span>
         </div>
         <div className="account-access-actions">
-          <button type="button" className="secondary-button" disabled={editor !== null} onClick={() => { setResettingPassword(false); setPermissionsOnly(Boolean(filterProductId)); setEditor(openAccountEditor(editor, editIntent)); }}>
+          <button type="button" className="secondary-button" disabled={editor !== null || accountPending} onClick={() => { setResettingPassword(false); setPermissionsOnly(Boolean(filterProductId)); setEditor(openAccountEditor(editor, editIntent)); }}>
             <Pencil size={15} /> {filterProductId ? "修改权限" : t("editAccount")}
           </button>
-          {!filterProductId && <button type="button" className="secondary-button" disabled={editor !== null} onClick={() => { setResettingPassword(false); setPermissionsOnly(true); setEditor(openAccountEditor(editor, editIntent)); }}>修改权限</button>}
+          {!filterProductId && <button type="button" className="secondary-button" disabled={editor !== null || accountPending} onClick={() => { setResettingPassword(false); setPermissionsOnly(true); setEditor(openAccountEditor(editor, editIntent)); }}>修改权限</button>}
           <OverlayMenu className="account-more"><summary className="secondary-button">更多</summary><div className="account-more-actions">
-            {filterProductId && <button type="button" className="secondary-button" disabled={editor !== null} onClick={() => { setResettingPassword(false); setPermissionsOnly(false); setEditor(openAccountEditor(editor, editIntent)); }}>{t("editAccount")}</button>}
+            {filterProductId && <button type="button" className="secondary-button" disabled={editor !== null || accountPending} onClick={() => { setResettingPassword(false); setPermissionsOnly(false); setEditor(openAccountEditor(editor, editIntent)); }}>{t("editAccount")}</button>}
             <small>以下账号操作影响整个工作空间</small>
             {!isSelf && <>
-              <button type="button" className="secondary-button" disabled={editor !== null || suspend.isPending || remove.isPending} onClick={event => {
+              {!filterProductId && !(promote && account.disabledAt) && (
+                <button type="button" className="secondary-button" disabled={editor !== null || accountPending} onClick={async event => {
+                  const menu = event.currentTarget.closest("details");
+                  if (menu) menu.open = false;
+                  const message = t(promote ? "grantSystemAdminHelp" : "revokeSystemAdminHelp", { email: account.email });
+                  if (await confirm(message, { title: roleAction, confirmLabel: roleAction, danger: !promote })) {
+                    changeRole.mutate(account);
+                  }
+                }}>{roleAction}</button>
+              )}
+              <button type="button" className="secondary-button" disabled={editor !== null || accountPending} onClick={event => {
                 const menu = event.currentTarget.closest("details");
                 if (menu) menu.open = false;
                 setResettingPassword(true);
                 setEditor(openAccountEditor(editor, editIntent));
               }}>{t("resetAccountPassword")}</button>
-              <button type="button" className="secondary-button" disabled={suspend.isPending} onClick={async () => {
+              <button type="button" className="secondary-button" disabled={accountPending} onClick={async () => {
                 if (await confirm(`${account.disabledAt ? "恢复" : "停用"}账号 ${account.email}？此操作影响整个工作空间。`)) suspend.mutate(!account.disabledAt);
               }}>{t(account.disabledAt ? "restoreAccount" : "suspendAccount")}</button>
-              <button type="button" className="secondary-button archive-button" disabled={remove.isPending} onClick={async () => {
+              <button type="button" className="secondary-button archive-button" disabled={accountPending} onClick={async () => {
                 if (await confirm(`${t("confirmDeleteAccount", { email: account.email })} 此操作影响整个工作空间。`)) remove.mutate();
               }}><Trash2 size={15} /> {t("deleteAccount")}</button>
             </>}
@@ -856,6 +883,9 @@ export function AccountManagement({ user, products, accountId, filterProductId, 
   onNavigate?: (accountId?: string | undefined, filterProductId?: string | undefined) => void;
 }) {
   const { t } = useI18n();
+  // A refreshed email may no longer match the search. Keep conflict feedback above the filtered rows.
+  const changeRole = useSystemRoleChange();
+  useSettingsDraft(false, changeRole.isPending);
   const [localEditor, setLocalEditor] = useState<AccountEditor | null>(null);
   const [search, setSearch] = useState("");
   const [localFilter, setLocalFilter] = useState("");
@@ -880,6 +910,10 @@ export function AccountManagement({ user, products, accountId, filterProductId, 
     : (account.email.toLowerCase().includes(search.trim().toLowerCase()) || (account.nickname ?? "").toLowerCase().includes(search.trim().toLowerCase()))
       && (!filter || account.role === "admin" || account.projectAdministratorProductIds?.includes(filter) || account.permissions.some(permission => permission.productId === filter && (permission.canView || permission.canOperate || permission.canUseAi))));
   return <div className="account-management">
+    {changeRole.isError && <p role="alert" className="account-note danger">
+      {changeRole.error instanceof ApiError && changeRole.error.code === "role_target_changed"
+        ? t("roleTargetChanged") : t("changeSystemAdminFailed")}
+    </p>}
     {resetEmail && <p role="status" className="account-note">{t("accountPasswordReset", { email: resetEmail })}</p>}
     {!accountId && <>
       <div className="settings-list-toolbar">
@@ -892,7 +926,7 @@ export function AccountManagement({ user, products, accountId, filterProductId, 
     {editor === "new-account" && <Modal title={t("addAccount")} subtitle={t("settingsAccountsPermissions")} onClose={() => setEditor(null)}><p className="account-note">{t("accountsHelp")}</p><NewAccountForm onCancel={() => setEditor(null)} onCreated={() => setEditor(null)} /></Modal>}
     <div className="account-list account-access-list">
       {accounts.length === 0 && <p role="status" className="account-note">{t(accountId ? "settingsUnavailable" : "settingsNoMatchingAccounts")}</p>}
-      {accounts.map(account => <AccountRow key={account.id} account={account} products={products} filterProductId={filter || undefined} isSelf={account.id === user.id} editor={editor} setEditor={setEditor} />)}
+      {accounts.map(account => <AccountRow key={account.id} account={account} products={products} filterProductId={filter || undefined} isSelf={account.id === user.id} changeRole={changeRole} editor={editor} setEditor={setEditor} />)}
     </div>
   </div>;
 }

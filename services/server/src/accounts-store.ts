@@ -421,6 +421,22 @@ export class AccountStore {
     return this.getAccount(accountId);
   }
 
+  /** Check the target shown in the confirmation and change only its role under one write lock. */
+  changeSystemRole(
+    accountId: string,
+    role: AccountRole,
+    expected: Pick<AccountSnapshot, "email" | "updatedAt" | "aiScope">,
+  ): AccountSnapshot {
+    return this.database.transaction(() => {
+      const current = this.getAccount(accountId);
+      if (current.updatedAt !== expected.updatedAt || current.email !== expected.email ||
+          current.aiScope !== expected.aiScope || current.role === role || (role === "admin" && current.disabledAt)) {
+        throw conflict("role_target_changed", "The account changed. Review the account before changing its role.");
+      }
+      return this.updateAccount(accountId, { role });
+    });
+  }
+
   deleteAccount(accountId: string): void {
     const account = this.getAccount(accountId);
     if (account.role === "admin" && !account.disabledAt) this.assertNotLastActiveAdmin(accountId);

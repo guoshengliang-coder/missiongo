@@ -422,6 +422,41 @@ describe("Managing accounts", () => {
     expect(response.statusCode).toBe(400);
   });
 
+  it("applies system role changes to an existing session without rewriting product roles or AI access", async () => {
+    const { app, adminCookie, memberCookie, member, shared, hidden } = await twoAccountWorkspace();
+    const assign = await app.inject({
+      method: "PUT", url: `/api/v1/products/${shared.id}/administrators`, headers: { cookie: adminCookie },
+      payload: { accountIds: [member.id], expectedAccountIds: app.missionGoAccounts.projectAdministratorIds(shared.id) },
+    });
+    expect(assign.statusCode).toBe(200);
+    const store = app.missionGoAccounts;
+    const setRole = (cookie: string, role: "admin" | "member", target = store.getAccount(member.id)) => app.inject({
+      method: "PUT", url: `/api/v1/accounts/${target.id}/role`, headers: { cookie },
+      payload: { role, expectedEmail: target.email, expectedUpdatedAt: target.updatedAt, expectedAiScope: target.aiScope },
+    });
+    const roster = () => app.inject({ method: "GET", url: "/api/v1/accounts", headers: { cookie: memberCookie } });
+    const admin = store.listAccounts().find(account => account.role === "admin")!;
+    expect((await setRole(memberCookie, "member", admin)).statusCode).toBe(404);
+    expect((await setRole(adminCookie, "member", admin)).statusCode).toBe(404);
+    const before = store.getAccount(member.id);
+    expect((await setRole(adminCookie, "admin", { ...before, aiScope: "all" })).statusCode).toBe(409);
+    expect((await setRole(adminCookie, "admin", { ...before, updatedAt: "stale" })).statusCode).toBe(409);
+    const permissions = store.listPermissions(member.id);
+    expect((await setRole(memberCookie, "admin")).statusCode).toBe(404);
+    expect((await setRole(adminCookie, "admin")).statusCode).toBe(200);
+    expect((await roster()).statusCode).toBe(200);
+    const promoted = store.getAccount(member.id);
+    expect(store.allows(promoted, hidden.id, "operate")).toBe(true);
+    expect(store.allows(promoted, hidden.id, "ai")).toBe(false);
+    expect((await setRole(adminCookie, "member")).statusCode).toBe(200);
+    expect((await roster()).statusCode).toBe(404);
+    const demoted = store.getAccount(member.id);
+    expect(store.allows(demoted, hidden.id, "view")).toBe(false);
+    expect(demoted.aiScope).toBe("selected");
+    expect(store.listPermissions(member.id)).toEqual(permissions);
+    expect(store.isProjectAdministrator(demoted, shared.id)).toBe(true);
+  });
+
   it("refuses to remove or demote the last administrator, which would lock everyone out of management", async () => {
     const { app, adminCookie } = await twoAccountWorkspace();
     const admin = app.missionGoAccounts.listAccounts().find((account) => account.role === "admin")!;
